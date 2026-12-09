@@ -1,4 +1,5 @@
 require "json"
+require "log"
 
 module Positron
   # The single rule for background work in positron apps.
@@ -185,6 +186,10 @@ module Positron
           rescue ex : Cancelled
             JSON.parse("null")
           rescue ex
+            # The JSON contract delivers the error through job.value;
+            # report it to the log too (Cancellation is control flow,
+            # not an error — it stays silent).
+            ::Log.for("positron.async_work").error(exception: ex) { "job worker for '#{@name}' crashed" }
             JSON.parse({"_worker_error" => ex.message}.to_json)
           end
         @results.send(result)
@@ -237,6 +242,10 @@ module Positron
         begin
           JSON.parse(block.call.to_json)
         rescue ex
+          # The JSON contract delivers the error through task.value;
+          # report it to the log too — a dropped Task handle must not
+          # swallow the crash silently.
+          ::Log.for("positron.async_work").error(exception: ex) { "async_work '#{name}' crashed" }
           JSON.parse({"_async_error" => ex.message}.to_json)
         end
       channel.send(result)

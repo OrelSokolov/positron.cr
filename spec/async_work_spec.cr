@@ -1,5 +1,6 @@
 require "../src/positron"
 require "spec"
+require "log"
 
 describe "Positron.async_work" do
   it "runs the block in a fiber and returns its value" do
@@ -13,6 +14,16 @@ describe "Positron.async_work" do
   it "captures block errors into the result" do
     task = Positron.async_work { raise "boom" }
     task.value["_async_error"].to_s.should contain("boom")
+  end
+
+  it "reports fiber crashes to the log (not just task.value)" do
+    memory = ::Log::MemoryBackend.new
+    ::Log.builder.bind("positron.async_work", :error, memory)
+
+    task = Positron.async_work(name: "crasher") { raise "boom" }
+    task.value # await the fiber
+
+    memory.entries.any? { |e| e.message.includes?("crasher") }.should be_true
   end
 
   it "serializes arbitrary JSON-able results" do

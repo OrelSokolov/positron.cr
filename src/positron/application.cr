@@ -402,6 +402,9 @@ module Positron
       {% if flag?(:android) %}
         raise "Do not call Application.run on Android; the native shim owns the lifecycle"
       {% else %}
+        # Fiber/background errors land on STDERR unless the embedder
+        # configured logging (see Host.install_default_log_backend).
+        Host.install_default_log_backend
         DesktopHost.new(self).run
       {% end %}
     end

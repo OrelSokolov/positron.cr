@@ -1,4 +1,5 @@
 require "json"
+require "log"
 
 # Fallback parallel_work for Crystal < 1.21 (no execution contexts).
 #
@@ -17,6 +18,10 @@ module Positron
         begin
           JSON.parse({"_parallel_fallback" => true, "value" => JSON.parse(block.call.to_json)}.to_json)
         rescue ex
+          # The JSON contract delivers the error through task.value;
+          # report it to the log too — a dropped Task handle must not
+          # swallow the crash silently.
+          ::Log.for("positron.async_work").error(exception: ex) { "parallel_work '#{name}' crashed (fallback)" }
           JSON.parse({"_parallel_error" => ex.message}.to_json)
         end
       channel.send(result)

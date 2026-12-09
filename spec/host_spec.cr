@@ -181,6 +181,23 @@ describe Positron::Host do
     response.should contain("Unknown command: missing")
   end
 
+  it "resolves the JS promise with an error when the handler crashes" do
+    host, _app = build_host
+    host.registry.register("boom") do |request|
+      raise ArgumentError.new("kaboom")
+    end
+
+    response = host.dispatch(%({"type":"command","id":"err1","name":"boom","args":{}}))
+
+    response.should eq("")
+    sleep 50.milliseconds # let the spawned fiber run
+
+    evals = host.webview.as(NullWebView).evals
+    evals.size.should eq(1)
+    evals[0].should contain("__positronResolve(\"err1\", false")
+    evals[0].should contain("dispatch failed: kaboom")
+  end
+
   it "uses CommandResult#raw_json verbatim when set (single serialization)" do
     host, _app = build_host
     host.registry.register("raw") do |request|
@@ -205,5 +222,14 @@ describe Positron::Host do
     evals.size.should eq(1)
     evals[0].should contain("window.__positronNotify(\"plugin.event\"")
     evals[0].should contain("\"value\":42")
+  end
+
+  it "install_default_log_backend routes framework errors to the backend (stderr by default)" do
+    memory = ::Log::MemoryBackend.new
+    Positron::Host.install_default_log_backend(memory)
+
+    ::Log.for("positron.some.source").error { "visible" }
+
+    memory.entries.any? { |e| e.message.includes?("visible") }.should be_true
   end
 end

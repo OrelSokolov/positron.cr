@@ -18,6 +18,25 @@ module Positron
     # inline and GUI guards stay off.
     class_property current : Host?
 
+    # Default log routing: `require "log"` installs an implicit
+    # `Log.setup` (all sources, :info, STDOUT). STDERR is where errors
+    # belong, and on the desktop the STDOUT copy would interleave with
+    # app output — so the default is replaced once with an STDERR
+    # backend. Framework `Log.error` calls (dispatch crashes, EventBus
+    # handlers, plugin adapters, async_work blocks) are then always
+    # visible; Android routes the backend to logcat instead
+    # (`entry/android.cr`). An embedder wanting custom routing calls
+    # this method with their own backend before `Application#run` (the
+    # install is idempotent), or performs their own `Log.setup` after
+    # boot — later setups win.
+    @@default_log_backend_installed = false
+
+    def self.install_default_log_backend(backend : ::Log::Backend = ::Log::IOBackend.new(STDERR)) : Nil
+      return if @@default_log_backend_installed
+      @@default_log_backend_installed = true
+      ::Log.setup(:info, backend)
+    end
+
     def initialize(@app : Application)
       @registry = @app.registry
       @state_manager = StateManager.new
@@ -76,7 +95,31 @@ module Positron
       # Fiber.yield from inside an idle callback never returns control
       # to GTK.
       Positron.async_work(name: "dispatch") do
-        response = dispatch_now(json)
+        response =
+          begin
+            dispatch_now(json)
+          rescue ex
+            # A crashing handler must never leave the JS promise
+            # pending forever: resolve it with the error (the same
+            # contract the `:parallel` execution context follows).
+            id = ""
+            name = ""
+            begin
+              envelope = JSON.parse(json)
+              id = envelope["id"]?.try(&.as_s?) || ""
+              name = envelope["name"]?.try(&.as_s?) || ""
+            rescue JSON::ParseException
+            end
+            ::Log.for("positron.host").error(exception: ex) { "dispatch of '#{name}' crashed" }
+            CommandRegistry.to_js_resolve(
+              CommandRequest.new(id: id, name: name, args: JSON.parse("{}")),
+              CommandResult.new(
+                success: false,
+                data: JSON.parse("{}"),
+                error: "dispatch failed: #{ex.message}"
+              )
+            )
+          end
         Positron.on_main { eval_js(response) }
         nil
       end

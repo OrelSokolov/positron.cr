@@ -30,7 +30,7 @@ module Positron
           begin
             h.call(json)
           rescue ex
-            Log.error { "EventBus handler error for #{event}: #{ex.message}" }
+            Log.error(exception: ex) { "EventBus handler error for #{event}" }
           end
         end
       end

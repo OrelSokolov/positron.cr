@@ -56,6 +56,7 @@ module Positron
             begin
               block.call(request)
             rescue ex
+              Log.error(exception: ex) { "parallel handler for '#{name}' crashed" }
               CommandResult.new(
                 success: false,
                 data: JSON.parse("{}"),

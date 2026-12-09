@@ -14,6 +14,51 @@ module Positron
   module EntryAndroid
     Log = ::Log.for("positron.entry.android")
 
+    # Log → logcat IO: stderr is /dev/null on Android, so the default
+    # Log backend routes through the shim's __android_log_print
+    # (tag "positron"). The shim log is line-oriented while Log writes
+    # entries as several chunks, so buffer until the trailing newline.
+    # The backend's async dispatcher serializes writes; the mutex is a
+    # belt-and-braces guard for any sync-dispatch embedder.
+    class LogcatIO < IO
+      def initialize
+        @buffer = String.new
+        @mutex = Mutex.new
+      end
+
+      # Write-only sink; reading always reports EOF.
+      def read(slice : Bytes)
+        0
+      end
+
+      def write(slice : Bytes) : Nil
+        @mutex.synchronize do
+          @buffer += String.new(slice)
+          flush_lines
+        end
+      end
+
+      def flush : Nil
+        @mutex.synchronize do
+          emit_line(@buffer)
+          @buffer = ""
+        end
+      end
+
+      private def flush_lines : Nil
+        while idx = @buffer.index('\n')
+          line = @buffer[0...idx]
+          @buffer = @buffer[(idx + 1)..]
+          emit_line(line)
+        end
+      end
+
+      private def emit_line(line : String) : Nil
+        return if line.empty?
+        Positron::Adapters::Android::LibShim.positron_shim_log(line.to_unsafe)
+      end
+    end
+
     # The Application subclass to instantiate on the host thread,
     # registered from the program toplevel:
     #
@@ -44,7 +89,6 @@ fun positron_android_host_main(arg : Void*) : Void*
 
   boot_log.call("host: gc.init")
   GC.init
-
   # ndk_translation (arm64 app on an x86_64 emulator) hides guest
   # stack/register roots from Boehm — every collection would free live
   # objects. Disable automatic collection before anything allocates.
@@ -66,6 +110,16 @@ fun positron_android_host_main(arg : Void*) : Void*
   argv[0] = prog.to_unsafe
   LibCrystalMain.__crystal_main(1, argv)
   boot_log.call("host: toplevel done")
+
+  # Framework errors (fiber crashes, dispatch errors, plugin adapter
+  # failures) ride Log; without a backend they vanish. On Android
+  # stderr is /dev/null, so route the default backend to logcat. This
+  # must run AFTER __crystal_main: Log's class-var initializers and
+  # the implicit require-time `Log.setup` only execute there. Sync
+  # dispatch keeps writes on the calling thread (log volume is low) —
+  # no async dispatcher fiber, no GC-finalizer churn.
+  Positron::Host.install_default_log_backend(
+    ::Log::IOBackend.new(Positron::EntryAndroid::LogcatIO.new, dispatcher: ::Log::DispatchMode::Sync))
 
   app_class = Positron::EntryAndroid.app_class
   unless app_class

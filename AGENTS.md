@@ -274,7 +274,21 @@ examples/               # demo apps (each has frontend/ HTML/CSS/JS)
 - `Host#dispatch` is async by default: the handler runs in a fiber and
   the resolve is marshalled to the GUI thread; `Host#dispatch_now` is
   the synchronous variant for tests. Prefer `CommandResult.raw_json`
-  to serialize a handler result exactly once.
+  to serialize a handler result exactly once. A crashing handler is
+  caught: the JS promise resolves with `dispatch failed: …` instead of
+  hanging, and the exception is logged.
+- Logging: framework errors (dispatch crashes, EventBus handlers,
+  plugin adapters, async_work/parallel_work blocks) always go to
+  STDERR — `Application#run` installs
+  `Host.install_default_log_backend` (an `Log::IOBackend` on STDERR at
+  :info) which replaces the std default (STDOUT). On Android
+  (`entry/android.cr`) the backend writes to logcat instead (tag
+  "positron"), and it must be installed AFTER `__crystal_main` (Log's
+  class-var initializers and the implicit require-time `Log.setup`
+  only run there). async_work/parallel_work error contracts
+  (`_async_error`/`_worker_error`/`_parallel_error` in task/job
+  values) additionally Log the exception, so a dropped Task handle
+  can't swallow a crash.
 - Virtual HTTP envelope: `{"type":"http","id","method","path","body"}` —
   same `__positronResolve` handshake, routed through the app's
   `Router` (`Application#draw_routes`). 4xx/5xx are statuses inside a
