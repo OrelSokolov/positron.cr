@@ -4,8 +4,67 @@ module Positron
   struct SchemeResponse
     getter bytes : Bytes
     getter mime_type : String
+    # Set for streaming responses (`.streaming`): the adapter pulls
+    # chunks from it lazily and relays backpressure — see SchemeSource.
+    getter source : SchemeSource?
 
-    def initialize(@bytes : Bytes, @mime_type : String)
+    def initialize(@bytes : Bytes, @mime_type : String, @source : SchemeSource? = nil)
+    end
+
+    # A streaming response: the body is produced lazily by pulling
+    # `next_chunk` (blocking is allowed — it runs on a background
+    # fiber, never the GUI thread). Return `nil` for end of body.
+    #
+    # On the frontend this is a fetch with a ReadableStream body:
+    #
+    #     const res = await fetch("app://demo/live");
+    #     const reader = res.body.getReader();
+    #     while (true) { const {done, value} = await reader.read(); ... }
+    #
+    # Chunks are relayed with backpressure — the next chunk is pulled
+    # only after the previous one was consumed by the WebView — and
+    # the source stops when the consumer aborts the fetch (navigates
+    # away, stream cancelled): the producer observes `SchemeSource#cancelled?`
+    # between chunks; a currently blocked `next_chunk` proc may stay
+    # parked after cancellation (a parked fiber, not a hung thread).
+    def self.streaming(mime_type : String, &next_chunk : -> Bytes?) : SchemeResponse
+      new(Bytes.empty, mime_type, SchemeSource.new(&next_chunk))
+    end
+
+    def streaming? : Bool
+      !@source.nil?
+    end
+  end
+
+  # Lazy chunk source behind `SchemeResponse.streaming` — the port-level
+  # contract every platform adapter implements (WKURLSchemeTask
+  # didReceiveData: on WebKit, a GInputStream the network process drains
+  # on WebKitGTK, a Java InputStream on Android; Windows buffers to
+  # completion inside a deferral — the WebView2 API requires the full
+  # stream by the time the deferral completes).
+  #
+  # `next_chunk` may block (channel receive, sleep, IO wait): adapters
+  # pull it on a background fiber. Thread-safety: one puller at a time;
+  # `#cancel` may be called from the GUI thread (simple Bool flag).
+  class SchemeSource
+    def initialize(&@next_chunk : -> Bytes?)
+      @cancelled = false
+    end
+
+    # Next chunk of body bytes, or nil at end of body / after cancel.
+    def next_chunk : Bytes?
+      return nil if @cancelled
+      @next_chunk.call
+    end
+
+    # Consumer-side stop (fetch aborted, navigation cancelled the
+    # task). Idempotent; later #next_chunk calls return nil.
+    def cancel : Nil
+      @cancelled = true
+    end
+
+    def cancelled? : Bool
+      @cancelled
     end
   end
 
@@ -52,6 +111,14 @@ module Positron
     # embedded assets can be loaded without any HTTP server. The handler
     # receives the request path ("/index.html") and returns a SchemeResponse,
     # or nil for "not found" (served as an empty body).
+    #
+    # Streaming responses (`SchemeResponse.streaming`) are served
+    # incrementally on macOS/iOS/Linux/Android with backpressure (the
+    # adapter pulls the next chunk only after the WebView consumed the
+    # previous one); on Windows the body is buffered to completion inside
+    # a deferral — WebView2's response stream must be complete when the
+    # deferral completes, so infinite streams (live MJPEG) do not
+    # complete there.
     #
     # Call this BEFORE `create` — on some platforms schemes must be
     # registered before the WebView instantiates. Platform adapters that do

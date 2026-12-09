@@ -57,6 +57,20 @@ module Positron
         fun positron_shim_asset_path(req : Void*) : UInt8*
         fun positron_shim_asset_done(req : Void*, data : UInt8*, len : UInt64, mime : UInt8*) : Void
 
+        # Streaming scheme responses (SchemeResponse.streaming): the
+        # Java side probes with nativeStreamStart, the pump answers
+        # kind=1 requests with asset_done_stream, then feeds the
+        # stream's bounded C queue from a host-thread fiber (push never
+        # blocks — a full queue returns 1 and the fiber retries; 2 =
+        # the consumer closed). eof/fail wake the blocked Java reader.
+        # No-ops for unknown ids. len is UInt64 to match C size_t.
+        fun positron_shim_asset_kind(req : Void*) : Int32
+        fun positron_shim_asset_done_stream(req : Void*, id : UInt64, mime : UInt8*) : Void
+        fun positron_shim_stream_create : UInt64
+        fun positron_shim_stream_push(id : UInt64, data : UInt8*, len : UInt64) : Int32
+        fun positron_shim_stream_eof(id : UInt64) : Void
+        fun positron_shim_stream_fail(id : UInt64) : Void
+
         # Camera capture over the camera2 NDK (the camera plugin's
         # Android adapter). All calls happen on the host thread; see the
         # camera section of positron_shim.c. cam_frame hands out

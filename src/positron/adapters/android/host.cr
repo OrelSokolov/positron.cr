@@ -178,24 +178,66 @@ module Positron
         # Answer pending shouldInterceptRequest roundtrips (the shim
         # queues them FIFO; chromium fires several concurrently). No
         # registered scheme handler → empty 404 (the WebView shows its
-        # own error page).
+        # own error page). Streaming responses (kind=1 probes) are
+        # answered with a stream id and fed from a host-thread fiber.
         private def serve_pending_asset : Nil
           # One request per iteration; the loop exits when the shim
           # queue is empty.
           while (req = LibShim.positron_shim_asset_take)
             begin
               path = String.new(LibShim.positron_shim_asset_path(req))
-              response = @asset_router.serve_path(path)
-              if response
-                LibShim.positron_shim_asset_done(req, response.bytes.to_unsafe, response.bytes.size.to_u64, response.mime_type.to_unsafe)
+              if LibShim.positron_shim_asset_kind(req) == 1
+                serve_stream_probe(req, path)
               else
-                LibShim.positron_shim_asset_done(req, nil, 0, nil)
+                response = @asset_router.serve_path(path)
+                if response
+                  LibShim.positron_shim_asset_done(req, response.bytes.to_unsafe, response.bytes.size.to_u64, response.mime_type.to_unsafe)
+                else
+                  LibShim.positron_shim_asset_done(req, nil, 0, nil)
+                end
               end
             rescue ex
               LibShim.positron_shim_log("pump: asset error #{ex.class}: #{ex.message}")
               Log.error(exception: ex) { "asset request failed: #{ex.message}" }
               LibShim.positron_shim_asset_done(req, nil, 0, nil)
             end
+          end
+        end
+
+        # A nativeStreamStart probe: answer with a stream id when the
+        # handler returns a streaming response, or with a plain
+        # not-streaming answer (NULL) so the Java side falls back to
+        # the byte path. The chunk-pushing fiber runs on the host
+        # thread: push never blocks the thread (a full queue answers 1
+        # → retry after a fiber sleep; 2 → the consumer closed and the
+        # producer stops), so the pump keeps ticking.
+        private def serve_stream_probe(req : Void*, path : String) : Nil
+          response = @asset_router.serve_path(path)
+          source = response.try(&.source)
+          if response && source
+            id = LibShim.positron_shim_stream_create
+            LibShim.positron_shim_asset_done_stream(req, id, response.mime_type.to_unsafe)
+            spawn(name: "positron-scheme-stream") do
+              begin
+                loop do
+                  chunk = source.not_nil!.next_chunk
+                  break if chunk.nil?
+                  while (r = LibShim.positron_shim_stream_push(id, chunk.to_unsafe, chunk.size.to_u64)) == 1
+                    sleep 10.milliseconds # queue full — the WebView is draining slowly
+                  end
+                  break if r == 2 # consumer closed the stream
+                end
+                LibShim.positron_shim_stream_eof(id)
+              rescue ex
+                Log.error(exception: ex) { "scheme stream failed: #{ex.message}" }
+                LibShim.positron_shim_stream_fail(id)
+              ensure
+                source.not_nil!.cancel
+              end
+            end
+          else
+            # Not a streaming path: the Java side retries the byte path.
+            LibShim.positron_shim_asset_done(req, nil, 0, nil)
           end
         end
       end

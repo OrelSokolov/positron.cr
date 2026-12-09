@@ -152,11 +152,15 @@ module Positron
 
           response = scheme ? @scheme_handlers[scheme]?.try(&.call(path)) : nil
           if response
-            bytes = response.bytes
-            stream = LibGIO.g_memory_input_stream_new_from_data(
-              bytes.to_unsafe, bytes.size.to_i64, Pointer(Void).null)
-            LibWebKit.webkit_uri_scheme_request_finish(
-              request, stream, bytes.size.to_i64, response.mime_type)
+            if source = response.source
+              start_streaming_scheme_request(request, source, response.mime_type)
+            else
+              bytes = response.bytes
+              stream = LibGIO.g_memory_input_stream_new_from_data(
+                bytes.to_unsafe, bytes.size.to_i64, Pointer(Void).null)
+              LibWebKit.webkit_uri_scheme_request_finish(
+                request, stream, bytes.size.to_i64, response.mime_type)
+            end
           else
             # No handler / not found: empty body beats crashing the request.
             stream = LibGIO.g_memory_input_stream_new_from_data(
@@ -164,6 +168,80 @@ module Positron
             LibWebKit.webkit_uri_scheme_request_finish(
               request, stream, 0_i64, "text/plain; charset=utf-8")
           end
+        end
+
+        # Streaming body over a pipe: WebKit drains the read end through
+        # the GUnixInputStream the request is finished with (-1 length =
+        # unknown); a writer fiber pushes chunks into the write end.
+        # Backpressure is the pipe itself: when the reader is slow the
+        # pipe fills and the writer's non-blocking write parks in a fiber
+        # sleep retry — the GTK main thread never blocks. A closed read
+        # end (fetch aborted, navigation) surfaces as EPIPE and ends the
+        # writer, which cancels the source.
+        private def start_streaming_scheme_request(request : Void*, source : SchemeSource, mime_type : String) : Nil
+          fds = StaticArray(Int32, 2).new(0)
+          if LibC.pipe(fds.to_unsafe) != 0
+            Log.warn { "pipe() failed — serving empty body for a streaming response" }
+            stream = LibGIO.g_memory_input_stream_new_from_data(
+              pointerof(@empty_byte), 0_i64, Pointer(Void).null)
+            LibWebKit.webkit_uri_scheme_request_finish(
+              request, stream, 0_i64, mime_type)
+            return
+          end
+
+          ignore_sigpipe_once
+          stream = LibGIO.g_unix_input_stream_new(fds[0], 1) # WebKit owns + closes the read end
+          LibWebKit.webkit_uri_scheme_request_finish(
+            request, stream, -1_i64, mime_type)
+
+          write_fd = fds[1]
+          set_fd_nonblocking(write_fd)
+          spawn(name: "positron-scheme-stream") do
+            begin
+              while chunk = source.next_chunk
+                write_scheme_chunk(write_fd, chunk)
+              end
+            rescue ex
+              # EPIPE (reader closed) included: the consumer is gone.
+              Log.debug { "scheme stream writer ended: #{ex.class}: #{ex.message}" }
+            ensure
+              LibC.close(write_fd)
+              source.cancel
+            end
+          end
+        end
+
+        private def write_scheme_chunk(fd : Int32, chunk : Bytes) : Nil
+          written = 0
+          while written < chunk.size
+            n = LibC.write(fd, (chunk.to_unsafe + written), chunk.size - written)
+            if n >= 0
+              written += n
+            else
+              case Errno.value
+              when Errno::EAGAIN, Errno::EWOULDBLOCK
+                sleep 10.milliseconds # pipe full — park, the reader will drain
+              when .e_pipe?
+                raise IO::Error.new("scheme stream reader closed")
+              else
+                raise IO::Error.new("scheme stream write failed: #{Errno.value}")
+              end
+            end
+          end
+        end
+
+        private def set_fd_nonblocking(fd : Int32) : Nil
+          LibC.fcntl(fd, LibC::F_SETFL, LibC::O_NONBLOCK)
+        end
+
+        # Writes into a pipe whose read end died must fail with EPIPE,
+        # not kill the process with SIGPIPE — ignore it once, lazily.
+        @@sigpipe_ignored = false
+
+        private def ignore_sigpipe_once : Nil
+          return if @@sigpipe_ignored
+          @@sigpipe_ignored = true
+          Signal::PIPE.ignore
         end
 
         protected def close_to_tray? : Bool
@@ -676,6 +754,7 @@ module Positron
         @[Link("gio-2.0")]
         lib LibGIO
           fun g_memory_input_stream_new_from_data(data : UInt8*, length : Int64, destroy : Void*) : Void*
+          fun g_unix_input_stream_new(fd : Int32, close_fd : Int32) : Void*
         end
 
         @[Link("javascriptcoregtk-4.1")]

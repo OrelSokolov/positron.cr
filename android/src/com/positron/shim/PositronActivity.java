@@ -74,6 +74,11 @@ public class PositronActivity extends Activity {
     private native void nativeStop();
     private native byte[] nativeAsset(String path);
     private native String nativeAssetMime(String path);
+    // Streaming scheme responses: probe a path, then pull chunks from
+    // the host-side stream queue (see the shim's streaming section).
+    private static native String nativeStreamStart(String path);
+    private static native int nativeStreamRead(long id, byte[] buf, int off, int len);
+    private static native void nativeStreamClose(long id);
 
     static {
         System.loadLibrary("positron_android");
@@ -314,6 +319,28 @@ public class PositronActivity extends Activity {
             return null;
         }
         String path = url.getPath();
+        // Streaming responses first: the host answers the probe with
+        // "<streamId>:<mime>" and serves the body chunk-by-chunk from
+        // its native queue; fetch() gets a ReadableStream on the JS
+        // side. NULL → ordinary one-shot asset, the byte path below.
+        String streamInfo = nativeStreamStart(path);
+        if (streamInfo != null) {
+            int colon = streamInfo.indexOf(':');
+            long streamId = Long.parseLong(streamInfo.substring(0, colon));
+            String mime = streamInfo.substring(colon + 1);
+            String encoding = null;
+            if (mime == null || mime.isEmpty()) {
+                mime = "application/octet-stream";
+            } else {
+                int semi = mime.indexOf(';');
+                if (semi >= 0) {
+                    encoding = mime.substring(semi + 1)
+                            .replace("charset=", "").trim();
+                    mime = mime.substring(0, semi).trim();
+                }
+            }
+            return new WebResourceResponse(mime, encoding, new PositronStream(streamId));
+        }
         byte[] bytes = nativeAsset(path);
         if (bytes == null) {
             return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found",
@@ -336,6 +363,45 @@ public class PositronActivity extends Activity {
             }
         }
         return new WebResourceResponse(mime, encoding, new ByteArrayInputStream(bytes));
+    }
+
+    /**
+     * Response body for a streaming scheme response: blocks on the
+     * shim's per-stream queue (a WebView IO thread — safe to block,
+     * it never touches Crystal). Chromium always closes the stream,
+     * which frees the native side.
+     */
+    static final class PositronStream extends InputStream {
+        private final long id;
+        private boolean closed = false;
+
+        PositronStream(long id) {
+            this.id = id;
+        }
+
+        @Override
+        public int read() throws java.io.IOException {
+            byte[] one = new byte[1];
+            int n = read(one, 0, 1);
+            return n > 0 ? (one[0] & 0xff) : -1;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws java.io.IOException {
+            if (len <= 0) return 0;
+            int n = nativeStreamRead(id, b, off, len);
+            if (n == -2) throw new java.io.IOException("scheme stream failed on the host side");
+            if (n == -3) throw new java.io.IOException("scheme stream was closed");
+            return n; // -1 = end of body
+        }
+
+        @Override
+        public void close() {
+            if (!closed) {
+                closed = true;
+                nativeStreamClose(id);
+            }
+        }
     }
 
     static String jsonEscape(String s) {

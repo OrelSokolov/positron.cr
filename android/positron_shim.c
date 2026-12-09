@@ -252,6 +252,9 @@ struct ps_asset_req {
   pthread_mutex_t m;
   pthread_cond_t c;
   int done;
+  int query;      /* 1 = nativeStreamStart probe (answer with _done_stream or NULL) */
+  int is_stream;  /* answered as a streaming response */
+  uint64_t stream_id;
   char *path;      /* owned by the request */
   uint8_t *data;   /* malloc'd copy, owned by the request */
   size_t len;
@@ -330,6 +333,9 @@ static void ps_asset_blocking(JNIEnv *env, jstring jpath,
   pthread_mutex_init(&r->m, NULL);
   pthread_cond_init(&r->c, NULL);
   r->done = 0;
+  r->query = 0;
+  r->is_stream = 0;
+  r->stream_id = 0;
   r->path = strdup(path);
   r->data = NULL;
   r->len = 0;
@@ -369,6 +375,243 @@ static void ps_asset_blocking(JNIEnv *env, jstring jpath,
     r->mime = NULL; /* ownership moves to the caller */
   }
   ps_req_free(r);
+}
+
+/* One blocking nativeStreamStart probe: same FIFO queue and bounded
+ * wait as ps_asset_blocking. Returns a malloc'd "<id>:<mime>" string
+ * (Java converts to jstring) when the host answers with a stream, or
+ * NULL when the host answered "not streaming" / timed out. */
+static char *ps_stream_query_blocking(JNIEnv *env, jstring jpath) {
+  const char *path = (*env)->GetStringUTFChars(env, jpath, NULL);
+  if (!path) return NULL;
+
+  struct ps_asset_req *r = malloc(sizeof(*r));
+  if (!r) abort();
+  pthread_mutex_init(&r->m, NULL);
+  pthread_cond_init(&r->c, NULL);
+  r->done = 0;
+  r->query = 1;
+  r->is_stream = 0;
+  r->stream_id = 0;
+  r->path = strdup(path);
+  r->data = NULL;
+  r->len = 0;
+  r->mime = NULL;
+  (*env)->ReleaseStringUTFChars(env, jpath, path);
+
+  pthread_mutex_lock(&g_amtx);
+  r->next = NULL;
+  if (g_asset_tail) g_asset_tail->next = r;
+  else g_asset_head = r;
+  g_asset_tail = r;
+  pthread_mutex_unlock(&g_amtx);
+
+  struct timespec ts;
+  clock_gettime(CLOCK_REALTIME, &ts);
+  ts.tv_sec += PS_ASSET_TIMEOUT_SECONDS;
+
+  pthread_mutex_lock(&r->m);
+  while (!r->done) {
+    if (pthread_cond_timedwait(&r->c, &r->m, &ts) == ETIMEDOUT) break;
+  }
+  int have = r->done;
+  char *result = NULL;
+  if (have && r->is_stream) {
+    size_t n = 32 + (r->mime ? strlen(r->mime) : 0);
+    result = malloc(n);
+    if (!result) abort();
+    snprintf(result, n, "%llu:%s", (unsigned long long)r->stream_id,
+             r->mime ? r->mime : "");
+  }
+  pthread_mutex_unlock(&r->m);
+  ps_req_free(r);
+  return result;
+}
+
+/* --- Streaming scheme responses (SchemeResponse.streaming) ----------
+ *
+ * The Java side probes with nativeStreamStart ("is this path
+ * streaming?") — same FIFO roundtrip as assets. The host answers with
+ * positron_shim_asset_done_stream(req, id, mime), where id names a
+ * stream queue created with positron_shim_stream_create. Chunks are
+ * pushed host-side (positron_shim_stream_push — NEVER blocks the host
+ * thread: a full queue returns 1 and the Crystal fiber retries after a
+ * sleep) and pulled Java-side from the WebView's IO thread through
+ * nativeStreamRead (blocking cond wait — a Java thread, safe to block,
+ * never touches Crystal). Backpressure = the bounded queue +
+ * the host's retry loop.
+ *
+ * Threading/ownership: refcounted. The Java side owns one ref (dropped
+ * in nativeStreamClose, after marking the stream closed and draining
+ * its chunks); readers take a ref for the duration of one read. The
+ * stream is freed when the last ref drops — the host never frees.
+ * Lock order is g_smtx -> s->m, never nested. */
+
+#define PS_STREAM_MAX_BUFFERED (256 * 1024)
+
+struct ps_chunk {
+  uint8_t *data;
+  size_t len;
+  size_t off; /* consumed prefix (partial reads) */
+  struct ps_chunk *next;
+};
+
+struct ps_stream {
+  uint64_t id;
+  struct ps_chunk *head;
+  struct ps_chunk *tail;
+  size_t buffered;
+  int eof;    /* host finished the body */
+  int failed; /* host errored */
+  int closed; /* Java side gave up; readers answer -3 */
+  int refs;   /* 1 = the Java side + transient readers */
+  pthread_mutex_t m;
+  pthread_cond_t c;
+  struct ps_stream *next; /* registry list */
+};
+
+static struct ps_stream *g_streams = NULL;
+static pthread_mutex_t g_smtx = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t g_next_stream_id = 1;
+
+static struct ps_stream *ps_stream_lookup_locked(uint64_t id) {
+  for (struct ps_stream *s = g_streams; s; s = s->next)
+    if (s->id == id) return s;
+  return NULL;
+}
+
+/* Lookup with a reference, for safe cross-thread access: the stream
+ * stays alive until ps_stream_unref drops the last ref. The registry
+ * lock is never held across s->m. Returns NULL for unknown ids. */
+static struct ps_stream *ps_stream_ref(uint64_t id) {
+  pthread_mutex_lock(&g_smtx);
+  struct ps_stream *s = ps_stream_lookup_locked(id);
+  if (s) s->refs++;
+  pthread_mutex_unlock(&g_smtx);
+  return s;
+}
+
+/* Drop a reference taken with ps_stream_ref. Frees the stream when it
+ * was the last one — which only happens after nativeStreamClose
+ * dropped the Java side's ref and removed it from the registry. */
+static void ps_stream_unref(struct ps_stream *s) {
+  pthread_mutex_lock(&g_smtx);
+  int last = --s->refs == 0;
+  if (last) ps_stream_free(s);
+  pthread_mutex_unlock(&g_smtx);
+}
+
+static void ps_stream_free(struct ps_stream *s) {
+  /* caller holds g_smtx and the last ref; no reader can be inside */
+  struct ps_chunk *ch = s->head;
+  while (ch) {
+    struct ps_chunk *next = ch->next;
+    free(ch->data);
+    free(ch);
+    ch = next;
+  }
+  pthread_cond_destroy(&s->c);
+  pthread_mutex_destroy(&s->m);
+  free(s);
+}
+
+uint64_t positron_shim_stream_create(void) {
+  struct ps_stream *s = malloc(sizeof(*s));
+  if (!s) abort();
+  s->id = 0;
+  s->head = s->tail = NULL;
+  s->buffered = 0;
+  s->eof = s->failed = s->closed = 0;
+  s->refs = 1; /* the Java side owns this ref until nativeStreamClose */
+  pthread_mutex_init(&s->m, NULL);
+  pthread_cond_init(&s->c, NULL);
+  pthread_mutex_lock(&g_smtx);
+  s->id = g_next_stream_id++;
+  s->next = g_streams;
+  g_streams = s;
+  pthread_mutex_unlock(&g_smtx);
+  return s->id;
+}
+
+/* Host side: push one chunk. 0 = pushed, 1 = queue full (retry),
+ * 2 = gone (closed/eof/unknown) — the producer stops. */
+int positron_shim_stream_push(uint64_t id, const uint8_t *data,
+                              size_t len) {
+  struct ps_stream *s = ps_stream_ref(id);
+  if (!s) return 2;
+  if (len == 0) {
+    ps_stream_unref(s);
+    return 0;
+  }
+
+  pthread_mutex_lock(&s->m);
+  if (s->eof || s->failed || s->closed) {
+    pthread_mutex_unlock(&s->m);
+    ps_stream_unref(s);
+    return 2;
+  }
+  if (s->buffered >= PS_STREAM_MAX_BUFFERED) {
+    pthread_mutex_unlock(&s->m);
+    ps_stream_unref(s);
+    return 1;
+  }
+  struct ps_chunk *ch = malloc(sizeof(*ch));
+  if (!ch) abort();
+  ch->data = malloc(len);
+  if (!ch->data) abort();
+  memcpy(ch->data, data, len);
+  ch->len = len;
+  ch->off = 0;
+  ch->next = NULL;
+  if (s->tail) s->tail->next = ch;
+  else s->head = ch;
+  s->tail = ch;
+  s->buffered += len;
+  pthread_cond_signal(&s->c);
+  pthread_mutex_unlock(&s->m);
+  ps_stream_unref(s);
+  return 0;
+}
+
+/* Host side: end of body / error. Wake blocked readers. No-ops for
+ * unknown ids (the Java side may have closed already). */
+void positron_shim_stream_eof(uint64_t id) {
+  struct ps_stream *s = ps_stream_ref(id);
+  if (!s) return;
+  pthread_mutex_lock(&s->m);
+  s->eof = 1;
+  pthread_cond_broadcast(&s->c);
+  pthread_mutex_unlock(&s->m);
+  ps_stream_unref(s);
+}
+
+void positron_shim_stream_fail(uint64_t id) {
+  struct ps_stream *s = ps_stream_ref(id);
+  if (!s) return;
+  pthread_mutex_lock(&s->m);
+  s->failed = 1;
+  pthread_cond_broadcast(&s->c);
+  pthread_mutex_unlock(&s->m);
+  ps_stream_unref(s);
+}
+
+/* Host side: is the popped asset request a nativeStreamStart probe? */
+int positron_shim_asset_kind(void *req) {
+  return ((struct ps_asset_req *)req)->query;
+}
+
+/* Host side: answer a nativeStreamStart probe with a stream id. The
+ * stream must have been created with positron_shim_stream_create. */
+void positron_shim_asset_done_stream(void *req, uint64_t id,
+                                     const char *mime) {
+  struct ps_asset_req *r = req;
+  pthread_mutex_lock(&r->m);
+  r->is_stream = 1;
+  r->stream_id = id;
+  r->mime = mime ? strdup(mime) : NULL;
+  r->done = 1;
+  pthread_cond_signal(&r->c);
+  pthread_mutex_unlock(&r->m);
 }
 
 /* --- Native methods (Java threads only; no Crystal here) ----------- */
@@ -447,6 +690,102 @@ Java_com_positron_shim_PositronActivity_nativeAssetMime(JNIEnv *env,
   jstring result = mime ? (*env)->NewStringUTF(env, mime) : NULL;
   free(mime);
   return result;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_positron_shim_PositronActivity_nativeStreamStart(JNIEnv *env,
+                                                          jobject clazz,
+                                                          jstring path) {
+  (void)clazz;
+  char *info = ps_stream_query_blocking(env, path);
+  jstring result = info ? (*env)->NewStringUTF(env, info) : NULL;
+  free(info);
+  return result;
+}
+
+/* Called on a WebView IO thread from PositronStream.read — blocking
+ * pthread wait, never touches Crystal. Returns the number of bytes
+ * copied into buf[off..off+len), -1 at end of body, -2 on host-side
+ * stream failure, -3 when the stream was closed. */
+JNIEXPORT jint JNICALL
+Java_com_positron_shim_PositronActivity_nativeStreamRead(JNIEnv *env,
+                                                         jobject clazz,
+                                                         jlong id,
+                                                         jbyteArray buf,
+                                                         jint off,
+                                                         jint len) {
+  (void)clazz;
+  if (!buf || len <= 0) return 0;
+  struct ps_stream *s = ps_stream_ref((uint64_t)id);
+  if (!s) return -3;
+
+  pthread_mutex_lock(&s->m);
+  while (!s->eof && !s->failed && !s->closed && !s->head)
+    pthread_cond_wait(&s->c, &s->m);
+  jint ret = -1;
+  if (s->failed) {
+    ret = -2;
+  } else if (s->closed && !s->head) {
+    ret = -3;
+  } else if (s->head) {
+    struct ps_chunk *ch = s->head;
+    size_t avail = ch->len - ch->off;
+    size_t n = avail < (size_t)len ? avail : (size_t)len;
+    (*env)->SetByteArrayRegion(env, buf, off, (jsize)n,
+                               (const jbyte *)(ch->data + ch->off));
+    ch->off += n;
+    s->buffered -= n;
+    if (ch->off == ch->len) {
+      s->head = ch->next;
+      if (!s->head) s->tail = NULL;
+      free(ch->data);
+      free(ch);
+    }
+    ret = (jint)n;
+  }
+  pthread_mutex_unlock(&s->m);
+  ps_stream_unref(s);
+  return ret;
+}
+
+/* PositronStream.close: mark closed, drain the queue, drop the Java
+ * ref. The producer's pushes answer 2 (gone) from now on. */
+JNIEXPORT void JNICALL
+Java_com_positron_shim_PositronActivity_nativeStreamClose(JNIEnv *env,
+                                                          jobject clazz,
+                                                          jlong id) {
+  (void)env;
+  (void)clazz;
+  struct ps_stream *s = ps_stream_ref((uint64_t)id);
+  if (!s) return;
+
+  pthread_mutex_lock(&s->m);
+  if (!s->closed) {
+    s->closed = 1;
+    struct ps_chunk *ch = s->head;
+    while (ch) {
+      struct ps_chunk *next = ch->next;
+      free(ch->data);
+      free(ch);
+      ch = next;
+    }
+    s->head = s->tail = NULL;
+    s->buffered = 0;
+  }
+  pthread_cond_broadcast(&s->c);
+  pthread_mutex_unlock(&s->m);
+
+  pthread_mutex_lock(&g_smtx);
+  /* Remove from the registry first (new pushes/readers see "gone"),
+   * then drop the Java side's ref and our transient lookup ref; the
+   * memory lives until the last reader's ref drops. */
+  struct ps_stream **p = &g_streams;
+  while (*p && *p != s) p = &(*p)->next;
+  if (*p) *p = s->next;
+  s->refs--;                   /* the Java side's ref */
+  int last = --s->refs == 0;   /* our transient ref */
+  if (last) ps_stream_free(s);
+  pthread_mutex_unlock(&g_smtx);
 }
 
 /* --- Camera capture (camera2 NDK; plugins/camera/android.cr) ---------

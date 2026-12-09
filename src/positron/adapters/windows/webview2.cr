@@ -301,12 +301,52 @@ module Positron
           path = "/#{path.lchop('/')}"
           response = handler.call(path)
           if response
-            WebView2Com.respond(args, @com_env, response.bytes,
-              response.mime_type, 200, "OK")
+            if source = response.source
+              respond_streaming(args, response.mime_type, source)
+            else
+              WebView2Com.respond(args, @com_env, response.bytes,
+                response.mime_type, 200, "OK")
+            end
           else
             # Parity with the Linux adapter: not found = empty body.
             WebView2Com.respond(args, @com_env, nil,
               "text/plain; charset=utf-8", 200, "OK")
+          end
+        end
+
+        # Streaming responses on Windows: WebView2's CreateWebResourceResponse
+        # requires the stream to be complete when the deferral completes —
+        # incremental bodies are not part of the contract (unlike WebKit's
+        # scheme tasks and Android's InputStream). So: take a deferral, pull
+        # the chunks on a fiber (sleeps yield to the message pump, the UI
+        # keeps pumping), then answer with the assembled body and complete
+        # the deferral. Finite streams get full streaming semantics minus
+        # incremental delivery; infinite streams (live MJPEG) never complete
+        # — a documented platform gap.
+        private def respond_streaming(args : Void*, mime_type : String, source : SchemeSource) : Nil
+          deferral = WebView2Com.get_deferral(args)
+          if deferral.nil?
+            # No deferral → cannot answer later; an empty body beats a
+            # hung request.
+            WebView2Com.respond(args, @com_env, nil, mime_type, 200, "OK")
+            return
+          end
+
+          env = @com_env
+          spawn(name: "positron-scheme-stream") do
+            buffer = IO::Memory.new
+            begin
+              while chunk = source.next_chunk
+                buffer.write(chunk)
+              end
+              WebView2Com.respond(args, env, buffer.to_slice, mime_type, 200, "OK")
+            rescue ex
+              Log.error { "scheme stream failed: #{ex.class}: #{ex.message}" }
+              WebView2Com.respond(args, env, nil, "text/plain; charset=utf-8", 500, "stream failed")
+            ensure
+              source.cancel
+              WebView2Com.complete_deferral(deferral)
+            end
           end
         end
 

@@ -41,6 +41,12 @@ module Positron
         @last_position : {Int32, Int32} = {-1, -1}
         @last_maximized : Bool = false
         @scheme_handlers = {} of String => Proc(String, Positron::SchemeResponse?)
+        # Streaming scheme tasks: source by task pointer + the set of
+        # tasks the page aborted (see cancel_scheme_task). Main-thread
+        # only — the run loop's fiber tick schedules pulling fibers on
+        # the main thread too.
+        @scheme_sources = {} of Void* => SchemeSource
+        @canceled_scheme_tasks = Set(Void*).new
 
         # IMP proc objects — kept alive so the C function pointers stay
         # valid for the lifetime of the process.
@@ -410,7 +416,9 @@ module Positron
 
         # Builds an NSObject subclass implementing WKURLSchemeHandler:
         # requests are served from the registered Crystal handlers and
-        # answered with NSHTTPURLResponse + NSData.
+        # answered with NSHTTPURLResponse + NSData; streaming responses
+        # (SchemeResponse.streaming) are fed chunk-by-chunk through
+        # didReceiveData: from a pulling fiber.
         private def build_scheme_handler : Void*
           objc_class = ObjC.new_class("PositronURLSchemeHandler")
           ObjC.add_protocol(objc_class, "WKURLSchemeHandler")
@@ -424,7 +432,10 @@ module Positron
             @@scheme_start_imp.not_nil!.pointer.as(Void*), "v@:@@")
 
           @@scheme_stop_imp = ->(objc_self : Void*, _cmd : Void*, web_view : Void*, task : Void*) {
-            # Nothing to cancel: responses are produced synchronously.
+            # The page aborted the request (fetch cancelled, navigation):
+            # stop the producer and swallow the rest of its chunks.
+            adapter = ObjC.target_for(objc_self).as?(WKWebView)
+            adapter.cancel_scheme_task(task) if adapter
           }
           LibObjC.class_addMethod(
             objc_class, ObjC.sel("webView:stopURLSchemeTask:"),
@@ -443,26 +454,81 @@ module Positron
 
           response = @scheme_handlers[scheme]?.try(&.call(path))
           if response
-            finish_scheme_task(task, url, 200, response.mime_type, response.bytes)
+            if source = response.source
+              start_streaming_scheme_task(task, url, response.mime_type, source)
+            else
+              finish_scheme_task(task, url, 200, response.mime_type, response.bytes)
+            end
           else
             # No handler / not found: empty body beats crashing the request.
             finish_scheme_task(task, url, 404, "text/plain; charset=utf-8", Bytes.empty)
           end
         end
 
+        # Consumer aborted the task: cancel the source (the pulling
+        # fiber observes it) and remember the task so late didReceiveData:
+        # / didFinish calls on it are skipped — WebKit forbids touching a
+        # stopped task.
+        protected def cancel_scheme_task(task : Void*) : Nil
+          if source = @scheme_sources[task]?
+            source.cancel
+            @canceled_scheme_tasks << task
+          end
+        end
+
+        # Streaming body: WKURLSchemeTask accepts any number of
+        # didReceiveData: calls between didReceiveResponse: and
+        # didFinish. The pulling fiber runs on the main thread (the run
+        # loop's fiber tick schedules fibers there), so the ObjC calls
+        # are main-thread as WebKit requires; a blocking next_chunk
+        # (sleep / channel receive) only parks the fiber. Backpressure
+        # is inherent: the next chunk is pulled only after the previous
+        # one was handed to WebKit.
+        private def start_streaming_scheme_task(task : Void*, url : Void*, mime_type : String, source : SchemeSource) : Nil
+          @scheme_sources[task] = source
+          ObjC.send1(task, ObjC.sel("didReceiveResponse:"),
+            scheme_http_response(url, 200, mime_type, streaming: true))
+
+          spawn(name: "positron-scheme-stream") do
+            loop do
+              chunk = source.next_chunk
+              break if chunk.nil?
+              next if @canceled_scheme_tasks.includes?(task)
+              ObjC.send1(task, ObjC.sel("didReceiveData:"), ObjC.nsdata(chunk))
+            end
+            unless @canceled_scheme_tasks.includes?(task)
+              ObjC.send0(task, ObjC.sel("didFinish"))
+            end
+            @scheme_sources.delete(task)
+            @canceled_scheme_tasks.delete(task)
+          end
+        end
+
         private def finish_scheme_task(task : Void*, url : Void*, status : Int64, mime_type : String, bytes : Bytes) : Nil
-          # WKURLSchemeTask expects an NSHTTPURLResponse; the MIME type
-          # travels as the Content-Type header field.
-          headers = ObjC.send2(
-            ObjC.cls("NSDictionary"), ObjC.sel("dictionaryWithObject:forKey:"),
+          ObjC.send1(task, ObjC.sel("didReceiveResponse:"),
+            scheme_http_response(url, status, mime_type))
+          ObjC.send1(task, ObjC.sel("didReceiveData:"), ObjC.nsdata(bytes)) unless bytes.empty?
+          ObjC.send0(task, ObjC.sel("didFinish"))
+        end
+
+        # WKURLSchemeTask expects an NSHTTPURLResponse; the MIME type
+        # travels as the Content-Type header field. Streaming responses
+        # additionally carry Cache-Control: no-store — a temporal body
+        # must never be served from WebKit's HTTP cache (a repeat
+        # fetch would otherwise replay the first run's body without
+        # firing a new scheme task).
+        private def scheme_http_response(url : Void*, status : Int64, mime_type : String, streaming : Bool = false) : Void*
+          headers = ObjC.send0(ObjC.cls("NSMutableDictionary"), ObjC.sel("new"))
+          ObjC.send2(headers, ObjC.sel("setObject:forKey:"),
             ObjC.nsstr(mime_type), ObjC.nsstr("Content-Type"))
-          http = ObjC.send4(
+          if streaming
+            ObjC.send2(headers, ObjC.sel("setObject:forKey:"),
+              ObjC.nsstr("no-store"), ObjC.nsstr("Cache-Control"))
+          end
+          ObjC.send4(
             ObjC.send0(ObjC.cls("NSHTTPURLResponse"), ObjC.sel("alloc")),
             ObjC.sel("initWithURL:statusCode:HTTPVersion:headerFields:"),
             url, ObjC.int_arg(status), ObjC.nsstr("HTTP/1.1"), headers)
-          ObjC.send1(task, ObjC.sel("didReceiveResponse:"), http)
-          ObjC.send1(task, ObjC.sel("didReceiveData:"), ObjC.nsdata(bytes)) unless bytes.empty?
-          ObjC.send0(task, ObjC.sel("didFinish"))
         end
 
         # NSWindow delegate: intercepts the close button (hide instead of

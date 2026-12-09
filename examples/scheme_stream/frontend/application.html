@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Positron — scheme streaming demo</title>
+  <link rel="stylesheet" href="application.css">
+</head>
+<body>
+  <h1>Стриминг тела scheme-ответа</h1>
+
+  <div class="row">
+    <button id="start">Запустить стрим</button>
+    <button id="stop" class="secondary" disabled>Остановить</button>
+  </div>
+
+  <div class="stats" id="stats">стрим не запущен</div>
+
+  <div id="out" class="out"></div>
+
+  <p class="hint">
+    <code>fetch('live')</code> идёт через custom scheme в хост:
+    тело ответа отдаётся чанками (<code>SchemeResponse.streaming</code>),
+    читается через <code>res.body.getReader()</code>. Backpressure
+    автоматический: хост производит следующий чанк только после того,
+    как WebView потребил предыдущий. «Остановить» рвёт fetch
+    (<code>AbortController</code>) — продюсер в Crystal видит отмену и
+    завершается. На Windows тело буферизуется целиком до завершения
+    (контракт WebView2 — см. комментарий в примере).
+  </p>
+
+  <script>
+{{RUNTIME_JS}}
+  </script>
+  <script>
+{{HYDRATE_JS}};
+  </script>
+  <script src="application.js"></script>
+</body>
+</html>

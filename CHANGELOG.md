@@ -8,6 +8,25 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Streaming scheme responses**: `SchemeResponse.streaming(mime)
+  { next_chunk }` — incremental response bodies over the custom URI
+  scheme with backpressure, the binary/video transport for the
+  in-app WebUI (no server, no port). The frontend consumes with
+  `fetch(...).body.getReader()`; the host produces the next chunk
+  (blocking allowed — background fiber) only after the WebView
+  consumed the previous one; aborting the fetch cancels the producer
+  (`SchemeSource#cancelled?`). Platform mechanics: WebKit
+  `WKURLSchemeTask didReceiveData:` per chunk (macOS/iOS), a pipe +
+  `GUnixInputStream` on WebKitGTK, a Java `InputStream` over the
+  Android shim's bounded C queue (`android/positron_shim.c`, probe +
+  chunk JNI + refcounted stream registry); Windows buffers the body to
+  completion inside a WebResourceRequested deferral — the WebView2
+  response stream must be complete by then (verified against the SDK
+  header; GetDeferral = vtable slot 6), so infinite streams never
+  complete there (documented gap). Port contract covered by
+  `spec/scheme_response_spec.cr`; demo: `examples/scheme_stream`
+  (smoke-verified end-to-end on macOS: fetch → chunks → reader →
+  bridge reports).
 - **Streaming layer**: `Positron::Stream` / `StreamHub`
   (`src/positron/stream.cr`) — the in-app WebSocket/SSE analog over
   the JS bridge: no server, port or socket, works on every platform

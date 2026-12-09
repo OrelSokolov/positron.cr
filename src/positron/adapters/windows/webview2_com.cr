@@ -33,6 +33,8 @@ module Positron
         ENV_CREATE_WEBRESOURCE_RESPONSE       =  4 # ICoreWebView2Environment
         ARGS_GET_REQUEST                      =  3 # ICoreWebView2WebResourceRequestedEventArgs
         ARGS_PUT_RESPONSE                     =  5
+        ARGS_GET_DEFERRAL                     =  6 # (verified against WebView2.h:
+        DEFERRAL_COMPLETE                     =  3 # ICoreWebView2Deferral —
         REQUEST_GET_URI                       =  3 # ICoreWebView2WebResourceRequest
         STREAM_RELEASE                        =  2 # IStream (IUnknown)
         PERM_ARGS_GET_PERMISSION_KIND         =  4 # ICoreWebView2PermissionRequestedEventArgs
@@ -111,6 +113,30 @@ module Positron
           qi = Proc(Void*, UInt8*, Void**, Int32).new(fn, Pointer(Void).null)
           hr = qi.call(ptr, iid.to_unsafe, out_ptr)
           hr >= 0 ? out_ptr.value : nil
+        end
+
+        # Take a deferral on WebResourceRequested: the request (and the
+        # args object) stay alive until CompleteDeferral, letting the
+        # host answer asynchronously — the seam streaming responses
+        # need (the response stream must be complete by the time the
+        # deferral completes, so the body is buffered host-side).
+        def self.get_deferral(args : Void*) : Void*?
+          out_ptr = Pointer(Void*).malloc(1)
+          fn = slot(args, ARGS_GET_DEFERRAL)
+          m = Proc(Void*, Void**, Int32).new(fn, Pointer(Void).null)
+          hr = m.call(args, out_ptr)
+          if hr < 0 || out_ptr.value.null?
+            Log.warn { "GetDeferral hr=#{hr}" }
+            nil
+          else
+            out_ptr.value
+          end
+        end
+
+        def self.complete_deferral(deferral : Void*) : Nil
+          fn = slot(deferral, DEFERRAL_COMPLETE)
+          m = Proc(Void*, Int32).new(fn, Pointer(Void).null)
+          m.call(deferral)
         end
 
         def self.core_webview2(controller : Void*) : Void*?

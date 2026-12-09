@@ -310,6 +310,21 @@ examples/               # demo apps (each has frontend/ HTML/CSS/JS)
   must coalesce chunks; binary/media-sized streams belong on the
   virtual HTTP host (pull model, cf. the camera plugin's
   `latest_frame`) instead of events.
+- **Binary/media streaming goes through the custom URI scheme, not
+  events**: a route/scheme handler returning
+  `SchemeResponse.streaming(mime) { chunk }` is served incrementally
+  with backpressure — the frontend consumes it with
+  `fetch(...).body.getReader()` (or an MJPEG `<img>`), and the host
+  produces the next chunk only after the WebView consumed the previous
+  one (`SchemeSource#next_chunk` may block — it runs on a background
+  fiber; `#cancelled?`/`#cancel` is the consumer-abort contract).
+  Platform mechanics: WebKit `didReceiveData:` per chunk (macOS/iOS),
+  a pipe + `GUnixInputStream` on WebKitGTK, a Java `InputStream` over
+  the Android shim's bounded C queue (`positron_shim.c`, refcounted);
+  **Windows buffers the body to completion inside a WebResourceRequested
+  deferral** — the WebView2 response stream must be complete when the
+  deferral completes, so infinite streams never complete there (known
+  gap). Demo: `examples/scheme_stream`.
 - **Never hand-roll `eval_js` strings to push events to the frontend** —
   use `Host#emit_to_js(event, payload)`.
 - WebView permission requests (getUserMedia camera/microphone,
@@ -371,7 +386,11 @@ examples/               # demo apps (each has frontend/ HTML/CSS/JS)
   (`app://x` → `https://app.positron.local/x` via WebView2's
   WebResourceRequested interception); absolute `app://` URLs inside
   frontend assets do not resolve — use relative paths (the adapter
-  rewrites `load_url`). Devtools via the window API raise
+  rewrites `load_url`). Streaming scheme responses are buffered to
+  completion inside a WebResourceRequested deferral (the WebView2
+  response stream must be complete by then — no incremental bodies),
+  so infinite streams (live MJPEG) never complete; finite ones work.
+  Devtools via the window API raise
   (F12 works when running with `POSITRON_DEV=1`). Deep-link scheme
   *registration* (registry keys) is a packaging concern on Windows,
   like `.desktop` on Linux.

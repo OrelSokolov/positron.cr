@@ -63,6 +63,15 @@ What is already there ✔ and what is still needed ☐:
       chunks ride `Host#emit_to_js`, the JS facade buffers per id and
       replays on claim (`Positron.stream.post/call/open`,
       `onChunk`/`onDone`/`onError`/`cancel`); demo: `stream_demo`
+- [x] Streaming scheme responses: `SchemeResponse.streaming` bodies
+      served chunk-by-chunk over the custom URI scheme with
+      backpressure — the binary transport for the in-app WebUI
+      (fetch `res.body.getReader()`); WebKit feeds
+      `WKURLSchemeTask didReceiveData:`, WebKitGTK drains a pipe
+      through a `GInputStream`, Android pulls a Java `InputStream`
+      over the shim queue; Windows buffers to completion inside a
+      WebResourceRequested deferral (the WebView2 stream contract);
+      demo: `scheme_stream`
 - [x] WebView adapter (WebKitGTK 4.1): window API, devtools, drag & drop,
       custom URI schemes
 - [x] System tray (Ayatana AppIndicator) with cross-platform tray API
