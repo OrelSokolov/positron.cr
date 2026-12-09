@@ -2,10 +2,12 @@
 //   - "web": plain web APIs on top of the host's permission grant
 //     (enumerateDevices, getUserMedia, applyConstraints for the torch).
 //   - "native": the host camera plugin (real on iOS, where WKWebView's
-//     getUserMedia runs in XPC processes no injection can reach, and
-//     on Android through the camera2 NDK) — start/stop through
-//     Positron.camera.*, frames pulled from the app:// scheme
-//     (/native-frame: 12-byte header + RGBA) and drawn onto a canvas.
+//     getUserMedia runs in XPC processes no injection can reach, on
+//     Android through the camera2 NDK, and on macOS through the
+//     in-process AVFoundation port) — start/stop through
+//     Positron.camera.*, frames streamed from the app:// scheme
+//     (/native-stream: one chunk per frame, 12-byte header + RGBA,
+//     read with fetch().body.getReader()) and drawn onto a canvas.
 
 (function () {
   "use strict";
@@ -155,22 +157,29 @@
   // --- native mode ---
 
   var nativeRunning = false;
-  var nativeFetching = false;
-  var nativeSeq = 0;
+  var streamCtl = null;
   var nativeFrames = 0;
+  var frameTimes = [];
+  var lastFpsUpdate = 0;
 
-  function nativeStop() {
+  // `statusText`: the EOF path (camera stopped delivering host-side —
+  // user stop, device taken over, unplugged) reports what actually
+  // happened instead of a plain "Stopped.".
+  function nativeStop(statusText) {
     nativeRunning = false;
+    if (streamCtl) { streamCtl.abort(); streamCtl = null; }
     Positron.camera.stop().catch(function () {});
     els.native.hidden = true;
+    clearCanvas();
     els.video.hidden = false;
     els.stage.classList.remove("live");
     els.toggle.textContent = "Start";
-    setStatus("Stopped.");
+    setStatus(statusText || "Stopped.");
   }
 
   function nativeStart() {
     var id = els.device.value;
+    if (streamCtl) { streamCtl.abort(); streamCtl = null; }
     Positron.camera.start({ deviceId: id || null, width: 1280, height: 720 })
       .then(function (res) {
         if (!res || !res.ok) {
@@ -179,46 +188,99 @@
         }
         nativeRunning = true;
         nativeFrames = 0;
+        frameTimes = [];
+        lastFpsUpdate = 0;
         els.video.hidden = true;
         els.native.hidden = false;
+        // No stale frame from a previous session while the camera
+        // spins up (~2s cold): the canvas keeps its last bitmap until
+        // a new frame arrives.
+        clearCanvas();
         els.stage.classList.add("live");
         els.toggle.textContent = "Stop";
         setStatus("native camera · waiting for frames…");
-        pump();
+        streamFrames();
       })
       .catch(function (e) {
         setStatus("camera.start: " + e.message, true);
       });
   }
 
-  // Pull the latest host-side frame; one fetch in flight at a time.
-  function pump() {
-    if (!nativeRunning || nativeFetching) return;
-    nativeFetching = true;
-    nativeSeq++;
-    fetch("native-frame?n=" + nativeSeq)
-      .then(function (r) { return r.arrayBuffer(); })
-      .then(function (buf) {
-        nativeFetching = false;
-        if (buf.byteLength > 12 && nativeRunning) {
-          var dv = new DataView(buf);
-          var w = dv.getUint32(4, true);
-          var h = dv.getUint32(8, true);
-          if (w > 0 && h > 0 && buf.byteLength >= 12 + w * h * 4) {
-            var cv = els.native;
-            if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
-            cv.getContext("2d").putImageData(
-              new ImageData(new Uint8ClampedArray(buf, 12, w * h * 4), w, h), 0, 0);
-            nativeFrames++;
-            if (nativeFrames === 1) setStatus("native camera · " + w + "×" + h);
-          }
+  // Live frame stream: fetch("/native-stream") answers with a
+  // SchemeResponse.streaming body — one chunk per camera frame
+  // (12-byte header + RGBA). Reader chunks are arbitrary byte runs
+  // (transport framing ≠ frame framing), so bytes accumulate in a
+  // buffer and complete frames are sliced out of it. EOF (done) means
+  // the host stopped capture — reset the UI. Per-frame fetch polling
+  // (the old pump) capped at ~20 fps: one roundtrip + setTimeout per
+  // frame; the reader receives pushed chunks instead.
+  function streamFrames() {
+    streamCtl = new AbortController();
+    fetch("native-stream", { signal: streamCtl.signal })
+      .then(function (r) {
+        var reader = r.body.getReader();
+        var pending = new Uint8Array(0);
+
+        function readNext() {
+          reader.read().then(function (res) {
+            if (res.done) {
+              // Not a user stop: the host ended the body — camera
+              // stopped or frames stalled (see the producer's stall
+              // deadline). Say so instead of a frozen last frame.
+              if (nativeRunning) nativeStop("Camera stopped delivering frames.");
+              return;
+            }
+            var merged = new Uint8Array(pending.length + res.value.length);
+            merged.set(pending);
+            merged.set(res.value, pending.length);
+            pending = merged;
+
+            while (pending.length >= 12) {
+              if (pending[0] !== 0x50 || pending[1] !== 0x52 ||
+                  pending[2] !== 0x46 || pending[3] !== 0x41) break; // "PRFA"
+              var w = pending[4] | (pending[5] << 8) | (pending[6] << 16) | (pending[7] << 24);
+              var h = pending[8] | (pending[9] << 8) | (pending[10] << 16) | (pending[11] << 24);
+              if (w <= 0 || h <= 0) break;
+              var need = 12 + w * h * 4;
+              if (pending.length < need) break;
+              drawFrame(pending.subarray(12, need), w, h);
+              pending = pending.subarray(need);
+            }
+            readNext();
+          }).catch(function (e) {
+            if (e && e.name === "AbortError") return;
+            if (nativeRunning) setStatus("stream: " + (e.message || e.name), true);
+          });
         }
-        if (nativeRunning) setTimeout(pump, 33);
+        readNext();
       })
-      .catch(function () {
-        nativeFetching = false;
-        if (nativeRunning) setTimeout(pump, 100);
+      .catch(function (e) {
+        if (e && e.name === "AbortError") return;
+        if (nativeRunning) setStatus("native-stream: " + (e.message || e.name), true);
       });
+  }
+
+  function clearCanvas() {
+    var cv = els.native;
+    if (cv.width > 0 && cv.height > 0) {
+      cv.getContext("2d").clearRect(0, 0, cv.width, cv.height);
+    }
+  }
+
+  function drawFrame(bytes, w, h) {
+    var cv = els.native;
+    if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+    cv.getContext("2d").putImageData(
+      new ImageData(new Uint8ClampedArray(bytes.buffer, bytes.byteOffset, w * h * 4), w), 0, 0);
+    nativeFrames++;
+
+    var now = performance.now();
+    frameTimes.push(now);
+    while (frameTimes.length && now - frameTimes[0] > 1000) frameTimes.shift();
+    if (now - lastFpsUpdate > 500) {
+      lastFpsUpdate = now;
+      setStatus("native camera · " + w + "×" + h + " · " + frameTimes.length + " fps");
+    }
   }
 
   // --- wiring ---

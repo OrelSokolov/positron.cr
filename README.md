@@ -152,9 +152,12 @@ What is already there ✔ and what is still needed ☐:
       above). Native camera capture exists for iOS (the camera plugin's
       AVFoundation bridge — WKWebView's `getUserMedia` runs in XPC
       processes, so the host captures in-process and the frontend pulls
-      frames over the app's custom URI scheme) and Android (camera2
-      NDK in the C seam); `examples/camera` branches on
-      `camera.supported()`)
+      frames over the app's custom URI scheme), Android (camera2 NDK
+      in the C seam) and macOS (an AVFoundation port onto the pure-
+      Crystal ObjC layer — WebView `getUserMedia` frames stay in the
+      XPC processes, the native path hands pixels to the host; needs a
+      bundled TCC identity, `rake build:camera_app`);
+      `examples/camera` branches on `camera.supported()`)
 
 ### Mobile
 
@@ -601,12 +604,15 @@ examples/
   hello/
     hello.cr                             # Polished demo app
     frontend/                            # HTML/CSS/JS assets
-  camera/                                # getUserMedia live preview over
-    camera.cr                            # the app:// scheme (embedded
-    frontend/                            # tree; permission grants) —
-                                         # on macOS run via
+  camera/                                # live preview over the app://
+    camera.cr                            # scheme: getUserMedia or the
+    frontend/                            # native camera plugin (iOS,
+                                         # Android, macOS) — on macOS
+                                         # run via
                                          # rake build:camera_app (needs
-                                         # a bundled NSCameraUsage…)
+                                         # a bundled NSCameraUsage…; a
+                                         # bare binary is killed by
+                                         # TCC's privacy abort)
   scheduler_demo/                        # CPU burn vs cooperative
     scheduler_demo.cr                    # scheduler: freeze / yield /
     burn.cr                              # subprocess strategies

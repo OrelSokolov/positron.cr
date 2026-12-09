@@ -14,14 +14,21 @@ require "../../src/positron"
 #     (see the WebKitGTK `permission-request` handler in the Linux
 #     adapter; every grant is broadcast as `permission.requested` and
 #     logged live below);
-#   - native (the camera plugin, real on iOS and Android) — the host
-#     captures in-process (AVFoundation there, camera2 NDK on Android)
-#     and the frontend pulls frames over this `app://` scheme
-#     (`/native-frame`, 12-byte header + RGBA). WKWebView runs
+#   - native (the camera plugin, real on iOS, Android and macOS) — the
+#     host captures in-process (AVFoundation on iOS/macOS, camera2 NDK
+#     on Android) and the frontend streams frames from this `app://`
+#     scheme (`/native-stream`, one chunk per frame: 12-byte header +
+#     RGBA, read with fetch().body.getReader(); `/native-frame` is the
+#     single-frame pull variant). WKWebView runs
 #     getUserMedia in XPC processes the app cannot reach, so on iOS
 #     this is the only working path; on Android it is parity for apps
 #     that want frames host-side (the WebView's own getUserMedia works
-#     too — picked at runtime).
+#     too — picked at runtime). On macOS getUserMedia in the WebView
+#     works (WKUIDelegate grant + bundled TCC identity), but the frames
+#     stay in the XPC processes — the native path is the one that hands
+#     pixels to the host; run it bundled (`rake build:camera_app`,
+#     NSCameraUsageDescription — a bare binary is killed by TCC's
+#     privacy-violation abort, not just left unprompted).
 class CameraDemoApp < Positron::Application
   # The frontend tree, "/"-rooted. `embed_directory` paths resolve from
   # the compiler's working directory (the repo root, like `rake
@@ -56,7 +63,8 @@ class CameraDemoApp < Positron::Application
   # --- embedded frontend serving (app:// scheme) ---
 
   private def serve_app_file(path : String) : Positron::SchemeResponse?
-    return serve_native_frame if path == "/native-frame"
+    return serve_native_stream if path == "/native-stream" || path.starts_with?("/native-stream?")
+    return serve_native_frame if path == "/native-frame" || path.starts_with?("/native-frame?")
     path = "/index.html" if path.blank? || path == "/"
     bytes = embedded_file?(path) || return nil
 
@@ -101,6 +109,62 @@ class CameraDemoApp < Positron::Application
       Positron::SchemeResponse.new(bytes, "application/octet-stream")
     else
       Positron::SchemeResponse.new(Bytes.empty, "application/octet-stream")
+    end
+  end
+
+  # Continuous frame stream — the frontend's live-preview transport.
+  # Each chunk is one camera frame in the `/native-frame` layout
+  # (12-byte header + RGBA), read with `fetch().body.getReader()`.
+  # Two things make this the right shape for a 30 fps video feed
+  # (per-frame `fetch("/native-frame")` polling caps around 20 fps:
+  # one HTTP-ish roundtrip + setTimeout per frame):
+  #   - no per-frame request: one long-lived response, chunks are
+  #     pushed as produced (backpressured — the producer wakes only
+  #     after the WebView consumed the previous chunk);
+  #   - `next_chunk` runs on a background fiber, so the BGRA→RGBA
+  #     conversion never blocks the GUI run loop.
+  # The producer paces to the camera (it waits for a FRESH frame —
+  # duplicates are skipped) and ends the body with EOF when capture
+  # stops (`camera.stop` → `adapter.running?` false → nil chunk).
+  private def serve_native_stream : Positron::SchemeResponse?
+    camera = plugins["camera"]?.as?(Positron::Plugins::Camera)
+    return nil unless camera
+
+    adapter = camera.adapter
+    # Chunk buffer reused across frames (captured by the closure): the
+    # platform adapters copy every chunk before pulling the next one
+    # (NSData on WebKit, memcpy into the Android stream queue), so a
+    # reused buffer is safe and keeps a 30 fps feed allocation-free —
+    # GC pauses drop frames otherwise.
+    buf = Bytes.empty
+    # Stall detection: armed after the first delivered frame. When the
+    # camera stops delivering while the adapter still reports running
+    # (device taken over by another process, unplugged, session
+    # error), frames simply stop — without this deadline the body
+    # never ends, the reader never sees EOF and the frontend keeps the
+    # last frame on screen forever (a frozen "stop frame").
+    delivered = false
+    Positron::SchemeResponse.streaming("application/octet-stream") do
+      frame = nil
+      deadline = nil
+      while adapter.running?
+        frame = adapter.latest_frame
+        break if frame
+        if delivered
+          deadline ||= Time.monotonic + 2.seconds
+          break if Time.monotonic > deadline
+        end
+        # Wait for a fresh frame; the sleep parks this fiber only.
+        sleep 5.milliseconds
+      end
+      next nil unless frame
+      delivered = true
+
+      need = 12 + frame[:bytes].size
+      buf = Bytes.new(need) if buf.size != need
+      Positron::Plugins::Camera.frame_header(frame[:width], frame[:height]).copy_to(buf)
+      frame[:bytes].copy_to(buf + 12)
+      buf
     end
   end
 

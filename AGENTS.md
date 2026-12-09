@@ -19,7 +19,14 @@ one-declaration-per-C-symbol rule), Windows uses WebView2 via the
 vendored `webview.dll` (`adapters/windows/`). The macOS plugin
 adapters are all real ports (notifications, clipboard, dialogs,
 file_picker, save_file_dialog, display, theme — M5.3 in `ROADMAP.md`,
-driven through the pure-Crystal ObjC runtime layer). Android uses a
+driven through the pure-Crystal ObjC runtime layer; and camera — an
+AVFoundation port of the iOS adapter, `plugins/camera/macos.cr`; the
+example streams frames to the frontend over a
+`SchemeResponse.streaming` scheme endpoint, one chunk per frame with
+backpressure — per-frame fetch polling caps ~20 fps and per-pixel
+conversion on the GUI thread caps it single-digit; capture needs a
+bundled TCC identity, a bare binary is killed by the TCC
+privacy-violation abort). Android uses a
 plain-Java Activity + android.webkit.WebView shim with a pure-Crystal
 JNI layer (`adapters/android/jni.cr`, §7 of the architecture doc); the
 C seam `android/positron_shim.c` owns the host thread and the
@@ -338,7 +345,10 @@ examples/               # demo apps (each has frontend/ HTML/CSS/JS)
   `scripts/create_bundle.sh <binary> [name]` — `rake build:examples`
   does it automatically for the camera example on macOS, and
   `rake build:camera_app` rebuilds it on demand — a bare binary
-  inherits the terminal's TCC identity and the prompt never shows).
+  inherits the terminal's TCC identity and the prompt never shows,
+  and a native `camera.start` from one is killed outright by TCC's
+  privacy-violation abort — `__TCC_CRASHING_DUE_TO_PRIVACY_VIOLATION__`,
+  no NSCameraUsageDescription).
   Keep the platforms in parity when touching permission handling.
 - **Android threading rule**: the Crystal runtime lives on ONE native
   host thread (pthread created by `android/positron_shim.c`; boot in

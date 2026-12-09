@@ -2,10 +2,13 @@ require "../src/positron"
 require "spec"
 require "json"
 
-# Headless specs for the camera plugin. The iOS AVFoundation adapter is
-# flag-gated (`plugins/camera/ios.cr`); on the spec host the factory
+# Headless specs for the camera plugin. The iOS AVFoundation adapter
+# and the macOS port are flag-gated (`plugins/camera/ios.cr` /
+# `macos.cr`); on a spec host without them (Linux, Windows) the factory
 # picks UnsupportedCameraAdapter, which is exactly what these specs
-# exercise — plus the platform-pure frame-header format.
+# exercise — plus the platform-pure frame-header format. Platforms with
+# a real adapter only get the cheap assertions: dispatching
+# camera.devices/camera.start there would touch real hardware and TCC.
 
 # Build a dispatch-ready command request.
 def camera_spec_request(name : String, args = {} of String => JSON::Any)
@@ -28,14 +31,14 @@ describe Positron::Plugins::Camera do
   end
 
   it "answers supported() according to the platform" do
-    {% if flag?(:ios) %}
+    {% if flag?(:ios) || (flag?(:darwin) && !flag?(:ios)) %}
       registry.dispatch(camera_spec_request("camera.supported")).data.as_bool.should be_true
     {% else %}
       registry.dispatch(camera_spec_request("camera.supported")).data.as_bool.should be_false
     {% end %}
   end
 
-  {% unless flag?(:ios) %}
+  {% unless flag?(:ios) || flag?(:darwin) %}
     it "reports an empty device list and a start error without a native adapter" do
       registry.dispatch(camera_spec_request("camera.devices")).data.as_a.should be_empty
 

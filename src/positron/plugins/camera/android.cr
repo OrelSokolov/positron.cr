@@ -63,6 +63,7 @@ module Positron::Plugins
         err
       else
         Log.info { "camera: session open (#{width}x#{height} hint)" }
+        self.running = true
         nil
       end
     end
@@ -72,6 +73,7 @@ module Positron::Plugins
         Adapters::Android::LibShim.positron_cam_close(@session)
         @session = Pointer(Void).null
       end
+      self.running = false
     end
 
     def latest_frame : {width: Int32, height: Int32, bytes: Bytes}?

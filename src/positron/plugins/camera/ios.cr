@@ -127,6 +127,7 @@ module Positron::Plugins
       Log.info { "camera: session running" }
 
       @session, @output, @delegate, @queue = session, output, delegate, queue
+      self.running = true
       nil
     end
 
@@ -137,10 +138,16 @@ module Positron::Plugins
           Pointer(Void).null, Pointer(Void).null)
       end
       @session = @output = Pointer(Void).null
+      self.running = false
       if pb = @@slot.swap(Pointer(Void).null)
         LibCoreVideo.CVPixelBufferRelease(pb)
       end
     end
+
+    # Reused RGBA output buffer (the CameraAdapter contract: bytes
+    # valid until the next call). Re-allocation only on a dimension
+    # change — a fresh slice per frame is pure GC churn otherwise.
+    @frame_buf : Bytes = Bytes.empty
 
     def latest_frame : {width: Int32, height: Int32, bytes: Bytes}?
       pb = @@slot.swap(Pointer(Void).null)
@@ -154,19 +161,27 @@ module Positron::Plugins
         bytes_per_row = LibCoreVideo.CVPixelBufferGetBytesPerRow(pb)
         LibCoreVideo.CVPixelBufferLockBaseAddress(pb, 1) # kCVPixelBufferLock_ReadOnly
         base = LibCoreVideo.CVPixelBufferGetBaseAddress(pb).as(UInt8*)
-        bytes = Bytes.new(width.to_i64 * height * 4)
+        need = width.to_i64 * height * 4
+        @frame_buf = Bytes.new(need) if @frame_buf.size != need
+        bytes = @frame_buf
 
+        # Fast BGRA→RGBA: memcpy each (possibly strided) row, then swap
+        # the B/R bytes in place with a tight pointer loop. The naive
+        # bounds-checked per-pixel loop costs ~140 ms per 1080p frame —
+        # enough to cap the whole pipeline at single-digit fps.
+        dst = bytes.to_unsafe
+        row_bytes = width * 4
         height.times do |y|
-          in_row = base + y.to_i64 * bytes_per_row
-          out_row = y.to_i64 * width * 4
-          width.times do |x|
-            i4 = x * 4
-            o = out_row + i4
-            bytes[o] = in_row[i4 + 2]     # R <- B slot (BGRA → RGBA)
-            bytes[o + 1] = in_row[i4 + 1] # G
-            bytes[o + 2] = in_row[i4]     # B
-            bytes[o + 3] = 255
-          end
+          (base + y.to_i64 * bytes_per_row).copy_to(dst + y.to_i64 * row_bytes, row_bytes)
+        end
+        i = 0_i64
+        n = row_bytes.to_i64 * height
+        while i < n
+          b = dst[i]              # B
+          dst[i] = dst[i + 2]     # R <- B slot (BGRA → RGBA)
+          dst[i + 2] = b          # B <- old R slot
+          dst[i + 3] = 255        # A (defensive; camera BGRA is opaque)
+          i += 4
         end
 
         {width: width, height: height, bytes: bytes}

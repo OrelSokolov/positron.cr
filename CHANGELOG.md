@@ -8,6 +8,35 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Native camera capture on macOS**: `plugins/camera/macos.cr` — the
+  iOS AVFoundation adapter ported onto the macOS pure-Crystal ObjC
+  runtime layer; `camera.supported()` now answers true on macOS and
+  `examples/camera` switches its native mode on (WebView
+  `getUserMedia` works, but the frames stay in the XPC processes —
+  the native path hands pixels to the host). The example's frontend
+  now streams frames from a `SchemeResponse.streaming` scheme
+  endpoint (`/native-stream`, one chunk per frame: 12-byte PRFA
+  header + RGBA, read with `fetch().body.getReader()`): 30 fps
+  measured end-to-end. Performance fixes that made that possible:
+  BGRA→RGBA via row memcpy + in-place pointer swap (~140 ms → ~12 ms
+  per 1080p frame — the naive bounds-checked loop capped the
+  pipeline single-digit), a reused frame buffer (a fresh 8 MB slice
+  per frame meant ~250 MB/s of GC churn — Boehm pauses dropped
+  frames and froze the run loop), and backpressured streaming
+  instead of per-frame fetch polling (~20 fps ceiling). Robustness:
+  a 2 s stall deadline after the first frame ends the body when the
+  camera stops delivering while the adapter still reports running
+  (device taken over, unplugged — otherwise the frontend keeps the
+  last frame frozen forever); the canvas is cleared between
+  sessions; `.stage canvas[hidden] { display: none }` fixes the
+  `display: block` override that kept the hidden canvas rendered.
+  `CameraAdapter#running?` (flipped by start/stop, EOF signal for
+  stream producers) added across the iOS/Android/macOS adapters;
+  iOS gets the same conversion + buffer fixes for parity. Specs:
+  macOS now expects `supported() == true`, hardware-touching
+  assertions only run where the Unsupported adapter is picked.
+  Capture needs a bundled TCC identity — a bare binary is killed by
+  the TCC privacy-violation abort (`rake build:camera_app`).
 - **Streaming scheme responses**: `SchemeResponse.streaming(mime)
   { next_chunk }` — incremental response bodies over the custom URI
   scheme with backpressure, the binary/video transport for the

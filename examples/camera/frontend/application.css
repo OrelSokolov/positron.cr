@@ -87,6 +87,13 @@ body {
   object-fit: contain;
 }
 
+/* The display:block above out-specifies the UA's [hidden] rule —
+   without this the hidden canvas stays rendered under the
+   placeholder. */
+.stage canvas[hidden] {
+  display: none;
+}
+
 .placeholder {
   position: absolute;
   inset: 0;
