@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Positron — streaming demo</title>
+  <style>
+{{CSS}}
+  </style>
+</head>
+<body>
+  <h1>Стриминг из Crystal в WebView</h1>
+
+  <div class="row">
+    <button id="start">Запустить стрим</button>
+    <button id="cancel" class="secondary" disabled>Отменить</button>
+  </div>
+
+  <div id="status" class="status">стрим не запущен</div>
+
+  <div id="out" class="out"></div>
+
+  <p class="hint">
+    Роут <code>/demo/start</code> открывает
+    <code>Positron::Stream</code> и сразу отвечает его id; чанки слов
+    едут событиями <code>stream.chunk</code> поверх JS-моста — без
+    сервера, порта и websocket. Фронтенд забирает стрим через
+    <code>Positron.stream.post('/demo/start')</code>: фасад буферизует
+    чанки по id и проигрывает их подписчику, поэтому первые чанки не
+    теряются, пока промис открытия резолвится. «Отменить» шлёт команду
+    <code>stream.cancel</code> — генератор видит
+    <code>#cancelled?</code> и останавливается.
+  </p>
+
+  <script>
+{{RUNTIME_JS}}
+  </script>
+  <script>
+{{HYDRATE_JS}};
+  </script>
+  <script>
+{{JS}}
+  </script>
+</body>
+</html>

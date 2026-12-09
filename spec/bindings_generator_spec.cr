@@ -85,6 +85,19 @@ describe Positron::BindingsGenerator do
     ts.should contain("function write(args: { path: string, size: number, force: boolean }): Promise<boolean>;")
   end
 
+  it "types the core http and stream APIs" do
+    ts = Positron::BindingsGenerator.new(
+      [] of Positron::Plugin).typescript
+
+    ts.should contain("interface PositronStream {")
+    ts.should contain("onChunk(callback: (data: any) => void): PositronStream;")
+    ts.should contain("cancel(): Promise<any>;")
+    ts.should contain("namespace stream {")
+    ts.should contain("function post(path: string, body?: any): Promise<PositronStream>;")
+    ts.should contain("namespace http {")
+    ts.should contain("function get(path: string): Promise<{ status: number; body: any }>;")
+  end
+
   it "includes app commands from the macro-generated manifest" do
     app = BindingsApp.new
     # Command manifests are populated when commands are registered —

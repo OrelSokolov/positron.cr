@@ -37,6 +37,24 @@ describe Positron::JSFacadeGenerator do
     js.should contain("PositronBridge.postMessage")
   end
 
+  it "generates the streaming API over the bridge" do
+    js = Positron::JSFacadeGenerator.new([] of Positron::Plugin).runtime_js
+
+    # entry points on the facade
+    js.should contain("stream: {")
+    js.should contain("open: function(id)")
+    js.should contain("post: function(path, body)")
+    js.should contain("call: function(name, args)")
+    # the buffer/dispatch machinery wired to the host events
+    js.should contain("Positron.on('stream.chunk', streamChunk);")
+    js.should contain("Positron.on('stream.done', streamDone);")
+    js.should contain("Positron.on('stream.error', streamError);")
+    # chunk replay so late claims don't lose early chunks
+    js.should contain("s.chunks.slice().forEach")
+    # consumer-side cancel rides the stream.cancel command
+    js.should contain("Positron.call('stream.cancel', { id: id })")
+  end
+
   it "generates plugin namespaces from manifests" do
     plugin = ManifestPlugin.new("storage", {
       "storage.get" => Positron::CommandManifest.new(

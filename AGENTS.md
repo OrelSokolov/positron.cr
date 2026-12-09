@@ -182,6 +182,10 @@ src/positron/
                         # (async_job, cooperative pause/cancel)
   command_registry.cr   # JSON command dispatch + @[Command] macro
   state_manager.cr      # observable host state
+  stream.cr             # Positron::Stream/StreamHub — push streaming
+                        # to the frontend over the JS bridge (the
+                        # no-server/no-port WebSocket/SSE analog;
+                        # Host#start_stream, stream.cancel command)
   plugin.cr             # base plugin + PluginManager
   host.cr               # abstract host (shared dispatch/bind logic)
   desktop_host.cr       # Linux desktop wiring (WebView + tray + loop)
@@ -295,6 +299,17 @@ examples/               # demo apps (each has frontend/ HTML/CSS/JS)
   resolved `{status, body}` (fetch semantics), never rejections. New
   resource-style APIs go through the router; commands stay for
   imperative plugin calls and binary payloads.
+- Streaming to the frontend goes through `Host#start_stream` /
+  `Positron::Stream` (`src/positron/stream.cr`) — never a real server,
+  port or websocket. The producer block runs in a background fiber,
+  `#push`-es JSON-able chunks (each one `emit_to_js("stream.chunk")`),
+  the route/command answers with `{stream: id}` and the JS facade
+  (`Positron.stream.post/call/open`) buffers per id and replays on
+  claim, so early chunks are not lost. Consumer-side cancel rides the
+  `stream.cancel` command. No backpressure: high-frequency producers
+  must coalesce chunks; binary/media-sized streams belong on the
+  virtual HTTP host (pull model, cf. the camera plugin's
+  `latest_frame`) instead of events.
 - **Never hand-roll `eval_js` strings to push events to the frontend** —
   use `Host#emit_to_js(event, payload)`.
 - WebView permission requests (getUserMedia camera/microphone,

@@ -1,6 +1,18 @@
 require "json"
 require "log"
 
+require "./stream"
+
+# Type the duck-typed emit seams from stream.cr (the file must compile
+# before Host exists, so the ivars are declared untyped there).
+class Positron::Stream
+  @host : Positron::Host
+end
+
+class Positron::StreamHub
+  @host : Positron::Host
+end
+
 module Positron
   # Abstract host that wires an Application to the native platform.
   #
@@ -44,6 +56,7 @@ module Positron
       @app.host = self
       bind_plugins
       @app.register_commands(@registry)
+      register_stream_command
       @app.draw_routes(@app.router)
       wire_event_bus
       # Publish only once fully initialized: letting a partially built
@@ -173,6 +186,27 @@ module Positron
       run_on_main { eval_js("window.__positronNotify(#{event.to_json}, #{payload.to_json})") }
     end
 
+    # The stream hub owning this host's open streams (see Stream).
+    def stream_hub : StreamHub
+      @stream_hub ||= StreamHub.new(self)
+    end
+
+    # Open a push stream to the frontend (the in-app WebSocket/SSE
+    # analog — chunks ride `emit_to_js`, no server or port). The
+    # producer block runs in a background fiber and receives the
+    # `Stream`: `stream.push(chunk)` per chunk, `stream.close` at the
+    # end (implicit when the block returns), `stream.error(msg)` on
+    # failure, `stream.cancelled?` / `stream.on_cancel` to observe
+    # consumer cancellation. Return the stream's `#id` to the frontend
+    # (`{stream: id}` from a route or command) so JS can claim it via
+    # `Positron.stream.open(id)` / `Positron.stream.post(...)`.
+    #
+    # Call from a fiber context (route/command handlers), never from
+    # `:parallel` workers — the hub is single-threaded by design.
+    def start_stream(&producer : Stream -> _) : Stream
+      stream_hub.open(&producer)
+    end
+
     protected def bind_plugins
       @plugins.each do |plugin|
         plugin.host = self
@@ -232,6 +266,27 @@ module Positron
       @js_facade ||= JSFacadeGenerator.new(@plugins.to_a)
     end
 
+    # The consumer-side stop for Positron::Stream (JS:
+    # `streamHandle.cancel()` → command `stream.cancel`).
+    private def register_stream_command : Nil
+      @registry.register("stream.cancel") do |request|
+        id = request.args["id"]?.try(&.as_s?) || ""
+        if stream_hub.cancel(id)
+          CommandResult.new(
+            success: true,
+            data: JSON.parse({canceled: id}.to_json)
+          )
+        else
+          CommandResult.new(
+            success: false,
+            data: JSON.parse("{}"),
+            error: "no such stream: #{id}"
+          )
+        end
+      end
+    end
+
     @js_facade : JSFacadeGenerator?
+    @stream_hub : StreamHub?
   end
 end

@@ -11,6 +11,7 @@ require "./positron/http_router"
 {% end %}
 require "./positron/command_registry"
 require "./positron/state_manager"
+require "./positron/stream"
 require "./positron/plugin"
 require "./positron/plugins/logger"
 require "./positron/plugins/preferences/plugin"

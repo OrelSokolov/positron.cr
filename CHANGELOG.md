@@ -8,6 +8,21 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Streaming layer**: `Positron::Stream` / `StreamHub`
+  (`src/positron/stream.cr`) — the in-app WebSocket/SSE analog over
+  the JS bridge: no server, port or socket, works on every platform
+  (desktop, Android shim queue, iOS run loop). `Host#start_stream`
+  runs the producer in a background fiber; chunks ride
+  `Host#emit_to_js` as `stream.chunk/done/error` events. The JS
+  facade buffers chunks per stream id and replays them on claim
+  (`Positron.stream.post(path, body)` / `.call(name, args)` /
+  `.open(id)` → handle with `onChunk`/`onDone`/`onError`/`cancel`),
+  so chunks produced before the opening promise resolved are not
+  lost. Consumer cancellation rides the `stream.cancel` command
+  (registered by `Host#initialize`); producers poll `#cancelled?` or
+  register `#on_cancel`. `positron.d.ts` now types `Positron.stream`
+  (and the previously untyped `Positron.http`). Demo:
+  `examples/stream_demo`.
 - **Android port (arm64)**: the mobile host from
   `positron-architecture.md` §7 is real now — `rake build:android`
   produces an installable APK of the hello example without gradle or

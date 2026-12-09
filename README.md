@@ -58,6 +58,11 @@ What is already there ✔ and what is still needed ☐:
       bridge, `Router` with block routes, `namespace`, Rails-style
       controllers (`@[Positron::Heavy]`, `resources`), middleware,
       light/heavy work semantics shared with async_work
+- [x] Streaming: `Positron::Stream` (`Host#start_stream`) — the
+      WebSocket/SSE analog over the bridge, no server or port;
+      chunks ride `Host#emit_to_js`, the JS facade buffers per id and
+      replays on claim (`Positron.stream.post/call/open`,
+      `onChunk`/`onDone`/`onError`/`cancel`); demo: `stream_demo`
 - [x] WebView adapter (WebKitGTK 4.1): window API, devtools, drag & drop,
       custom URI schemes
 - [x] System tray (Ayatana AppIndicator) with cross-platform tray API

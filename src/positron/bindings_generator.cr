@@ -41,11 +41,33 @@ module Positron
             postMessage(json: string): void;
           }
 
+          interface PositronStream {
+            readonly id: string;
+            onChunk(callback: (data: any) => void): PositronStream;
+            onDone(callback: (result: { canceled: boolean }) => void): PositronStream;
+            onError(callback: (error: any) => void): PositronStream;
+            cancel(): Promise<any>;
+          }
+
           declare namespace Positron {
             function call(name: string, args?: Record<string, any>): Promise<any>;
             function emit(event: string, payload?: any): void;
             function on(event: string, callback: (payload: any) => void): () => void;
             function once(event: string, callback: (payload: any) => void): () => void;
+
+            namespace http {
+              function get(path: string): Promise<{ status: number; body: any }>;
+              function post(path: string, body?: any): Promise<{ status: number; body: any }>;
+              function put(path: string, body?: any): Promise<{ status: number; body: any }>;
+              function patch(path: string, body?: any): Promise<{ status: number; body: any }>;
+              function delete(path: string): Promise<{ status: number; body: any }>;
+            }
+
+            namespace stream {
+              function open(id: string): PositronStream;
+              function post(path: string, body?: any): Promise<PositronStream>;
+              function call(name: string, args?: Record<string, any>): Promise<PositronStream>;
+            }
 
           TS
 
