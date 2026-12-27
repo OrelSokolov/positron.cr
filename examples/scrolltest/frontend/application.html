@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ScrollTest</title>
+  <style>
+{{CSS}}
+  </style>
+</head>
+<body>
+  <main class="app">
+    <header class="toolbar">
+      <div class="logo">{{ICON_HTML}}</div>
+      <h1>ScrollTest</h1>
+      <div class="meta" id="meta">loading rows…</div>
+    </header>
+
+    <div class="table-scroll" id="tableScroll">
+      <table>
+        <thead>
+          <tr>
+            <th class="num">#</th>
+            <th>Name</th>
+            <th>Category</th>
+            <th class="num">Value</th>
+            <th>Status</th>
+            <th>Updated</th>
+          </tr>
+        </thead>
+        <tbody id="tbody"></tbody>
+      </table>
+    </div>
+
+    <footer class="statusbar" id="statusbar">scroll the table ▼</footer>
+  </main>
+
+  <script>
+{{RUNTIME_JS}}
+  </script>
+  <script>
+{{HYDRATE_JS}};
+  </script>
+  <script>
+{{JS}}
+  </script>
+</body>
+</html>

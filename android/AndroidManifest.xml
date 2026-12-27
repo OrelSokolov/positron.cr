@@ -23,6 +23,11 @@
   <uses-permission android:name="android.permission.CAMERA" />
   <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
+  <!-- Haptics (normal permission — no runtime dialog) and the network
+       plugin's Wi-Fi radio state. -->
+  <uses-permission android:name="android.permission.VIBRATE" />
+  <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+
   <!-- libpositron_android.so is dlopen'ed by System.loadLibrary from
        the app's lib dir. -->
   <application

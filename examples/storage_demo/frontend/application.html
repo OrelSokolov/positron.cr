@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Positron Storage Demo</title>
+  <style>
+{{CSS}}
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="logo">{{ICON_HTML}}</div>
+    <h1>Storage</h1>
+    <p class="subtitle">Handles: real paths and content:// trees through one door.</p>
+
+    <div class="grid">
+      <button class="button" onclick="useScratchDir()">Open scratch dir</button>
+      <button class="button" id="pickBtn" onclick="pickFolder()">Pick folder (Android)</button>
+      <button class="button" onclick="writeFile()">Write a file</button>
+      <button class="button" onclick="importFile()">Import todo.txt</button>
+    </div>
+
+    <div class="result" id="result">Click Open scratch dir.</div>
+  </main>
+
+  <script>
+{{RUNTIME_JS}}
+  </script>
+  <script>
+{{HYDRATE_JS}};
+  </script>
+  <script>
+{{JS}}
+  </script>
+</body>
+</html>

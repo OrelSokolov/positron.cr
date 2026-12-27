@@ -143,8 +143,11 @@ with `shard.yml`.
 All examples must build cleanly and all specs must pass before a change
 is considered done.
 
-CI (`.github/workflows/ci.yml`) runs `crystal spec` and builds all examples
-on Ubuntu, macOS and Windows runners. The macOS job builds the **real**
+CI (`.github/workflows/ci.yml`) runs `crystal spec` (the main suite and
+the `sysports` shard's own specs) and builds all examples plus the
+`positron` CLI on Ubuntu, macOS and Windows runners; the built binaries
+of each job are attached as per-OS artifacts (`positron-<os>`) for manual
+smoke-testing. The macOS job builds the **real**
 WKWebView/NSStatusItem adapters (pure-Crystal ObjC runtime layer, system
 frameworks — no extra installs beyond `openssl@3` for secure_storage); the
 Windows job builds the **real** M5.2 adapters (webview.dll is vendored
@@ -218,12 +221,25 @@ src/positron/
                         # tray, WebResourceRequested COM interception
   adapters/android/     # pure-Crystal JNI layer (jni.cr), LibShim
                         # bindings, WebViewPort over the Java bridge,
-                        # the mobile Host routing shim events
+                        # the mobile Host routing shim events,
+                        # sysports.cr (UserDirs override install)
   adapters/ios/         # WKWebView in a UIWindow through a UIKit-
                         # flavoured pure-Crystal ObjC runtime layer
                         # (objc.cr); tray is a no-op port; WKUIDelegate
                         # grants getUserMedia (works in the simulator
                         # with SimulatorCamera's injection dylib)
+sysports/               # the SHARED OS-integration shard (in-repo,
+                        # path dependency): headless desktop logic for
+                        # user dirs, app config, shell open/reveal,
+                        # connectivity walk, wake lock, haptics, badge,
+                        # share, reduced-motion — extracted from
+                        # egui.cr's SystemPorts; egui.cr consumes the
+                        # same shard by path. RULE: stdlib / C-FFI /
+                        # subprocess only — no ObjC (one-objc_msgSend
+                        # rule), no JNI; repos install runners/hooks
+                        # (Sysports::Network.use_wifi_classifier on
+                        # macOS, UserDirs.use on Android). Specs run
+                        # via `rake sysports_spec`.
 android/                # APK pipeline: PositronActivity.java (WebView +
                         # PositronBridge executor), positron_shim.c (C
                         # seam: global refs, event queue, asset
@@ -267,7 +283,14 @@ examples/               # demo apps (each has frontend/ HTML/CSS/JS)
   in `src/positron/adapters/windows/`,
   `src/positron/event_loop/windows.cr` or
   `src/positron/plugins/*/windows.cr`. Core files must stay
-  platform-pure — future ports (M5.3, mobile) depend on that.
+  platform-pure — future ports (M5.3, mobile) depend on that. The same
+  rule applies to `sysports/` doubly: NO ObjC and NO JNI there either —
+  desktop shell/network/wake_lock plugins delegate to the shard, mobile
+  and macOS-ObjC surfaces live in `plugins/*/{android,ios,macos}.cr`
+  and install the shard's runner hooks (the new plugins —
+  shell/wake_lock/network/badge/haptics/share — follow the
+  plugin+adapter+factory pattern; `Sysports::Network.use_wifi_classifier`
+  is installed by the macOS network adapter through the ObjC layer).
 - macOS ObjC bindings rules (`adapters/macos/objc.cr`): Crystal allows one
   `fun` declaration per C symbol program-wide, so there is exactly one
   fixed-arity `objc_msgSend` shape — go through `ObjC.send*` helpers,
@@ -275,6 +298,31 @@ examples/               # demo apps (each has frontend/ HTML/CSS/JS)
   or `ObjC::Call` (NSInvocation: float args, 4+ args, struct returns).
   Never hand-roll another `objc_msgSend` declaration. NSInvocation cannot
   pass HFA struct *arguments* on arm64 — keep that in mind for new calls.
+- **The audio/microphone plugins are opt-in like sqlite** (never
+  require them from `src/positron.cr`): the app requires
+  `positron/plugins/audio/runner` (which dispatches per target:
+  `android_runner.cr` = Java MediaPlayer pool + AudioRecord ring over
+  the bridge — no C in the APK; `minaudio_runner.cr` = vendored
+  miniaudio on desktops and iOS) plus the plugin files. The shard's C
+  builds on demand (exe/build-example / rake build:examples run
+  `rake build` inside lib/minaudio on first use; CI has a dedicated
+  step); the desktop link needs an ABSOLUTE `-L<root>/lib` (crystal's
+  linker child has its own cwd). iOS: build_ios.sh compiles the
+  per-target miniaudio object (`-x objective-c` — the Apple path
+  pulls Foundation headers) and links it with CoreAudio/AudioToolbox/
+  AVFoundation; its CRYSTAL_PATH must include `$ROOT/lib` now that
+  the project has shard deps. The Sysports::Audio/Microphone ports
+  stay headless in the shard — specs use fake runners and link no C.
+  Windows audio: not wired yet (known gap).
+- **The sysports Storage/FileImport ports stay headless in the
+  shard**: real-path ops built in, SAF (content://) through an
+  installable `Sysports::Storage::SafBridge` — the Android host
+  installs the JNI-backed bridge (`adapters/android/sysports.cr`,
+  tree* bridge methods on PositronBridge, base64 wire for reads/
+  writes) plus the POSIX allowed-roots gate at boot. iOS/desktop:
+  plain paths (content uris answer nil, like egui). `storage.
+  pick_folder` is Android-only (SAF kind 3 on the bridge's safStart,
+  channel-parked command handler — the dialogs `ask` pattern).
 - Plugins expose a `manifest` (for JS facade / TypeScript bindings
   generation) and a `bind` method (for command registration). Both must
   stay in sync.

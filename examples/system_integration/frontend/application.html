@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Positron System Integration</title>
+  <style>
+{{CSS}}
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="logo">{{ICON_HTML}}</div>
+    <h1>System Integration</h1>
+    <p class="subtitle">The egui.cr system-ports parity surface, driven from JS.</p>
+
+    <div class="grid">
+      <button class="button" onclick="call('openUrl', () => Positron.shell.open_url('https://crystal-lang.org'))">Open URL</button>
+      <button class="button" onclick="call('reveal', () => Positron.shell.reveal(navigator.platform.includes('Win') ? 'C:\\Windows' : '/tmp'))">Reveal in file manager</button>
+      <button class="button" onclick="call('network', () => Positron.network.state())">Network state</button>
+      <button class="button" id="wakeBtn" onclick="toggleWake()">Wake lock: off</button>
+      <button class="button" onclick="badgeCycle()">Dock badge</button>
+      <button class="button" onclick="call('haptic', () => Positron.haptics.tap('medium'))">Haptic tap</button>
+      <button class="button" onclick="call('share', () => Positron.share.text('Positron', 'Sent from the system_integration demo'))">Share text</button>
+      <button class="button" onclick="call('userDir', () => Positron.fs.user_dir('documents'))">Documents dir</button>
+    </div>
+
+    <button class="button subtle" id="refreshBtn" onclick="readTheme()">Read theme</button>
+    <div class="result" id="result">Click any button.</div>
+  </main>
+
+  <script>
+{{RUNTIME_JS}}
+  </script>
+  <script>
+{{HYDRATE_JS}};
+  </script>
+  <script>
+{{JS}}
+  </script>
+</body>
+</html>

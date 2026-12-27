@@ -17,7 +17,11 @@ module Positron::Plugins
     # True when high contrast mode is enabled.
     property high_contrast : Bool
 
-    def initialize(@mode : String, @accent_color : String?, @material_you : Bool, @high_contrast : Bool)
+    # True when the OS asks for reduced motion (prefers-reduced-motion)
+    # — animations should collapse to zero duration.
+    property reduced_motion : Bool = false
+
+    def initialize(@mode : String, @accent_color : String?, @material_you : Bool, @high_contrast : Bool, @reduced_motion : Bool = false)
     end
   end
 

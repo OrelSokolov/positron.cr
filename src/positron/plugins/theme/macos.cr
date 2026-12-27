@@ -19,7 +19,8 @@ module Positron::Plugins
           mode: dark_mode? ? "dark" : "light",
           accent_color: accent_color,
           material_you: false,
-          high_contrast: high_contrast?
+          high_contrast: high_contrast?,
+          reduced_motion: reduced_motion?
         )
       end
       info
@@ -77,6 +78,14 @@ module Positron::Plugins
       workspace = OBJC.send0(OBJC.cls("NSWorkspace"), OBJC.sel("sharedWorkspace"))
       return false if workspace.null?
       OBJC.send0_b(workspace, OBJC.sel("accessibilityDisplayShouldIncreaseContrast"))
+    end
+
+    # The OS "reduce motion" accessibility setting (the Crystal-side
+    # prefers-reduced-motion) — NSWorkspace accessibilityDisplayShouldReduceMotion.
+    private def reduced_motion? : Bool
+      workspace = OBJC.send0(OBJC.cls("NSWorkspace"), OBJC.sel("sharedWorkspace"))
+      return false if workspace.null?
+      OBJC.send0_b(workspace, OBJC.sel("accessibilityDisplayShouldReduceMotion"))
     end
   end
 end

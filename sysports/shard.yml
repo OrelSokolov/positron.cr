@@ -1,0 +1,20 @@
+name: sysports
+version: 0.1.0
+
+authors:
+  - Positron Contributors
+
+description: |
+  Shared OS-integration ports for Crystal apps — the headless,
+  backend-agnostic half of the "system ports" surface (user dirs,
+  app config files, shell open/reveal, connectivity state, wake
+  lock, haptics, badge, share, reduced-motion). Desktop logic is
+  stdlib/C-FFI/subprocess only; platforms the shard cannot reach
+  (Android JNI, iOS/macOS ObjC surfaces) install runners from the
+  embedding framework.
+
+license: MIT
+
+crystal: ">= 1.10.0"
+
+dependencies: {}

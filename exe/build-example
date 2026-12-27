@@ -14,6 +14,7 @@ require "open3"
 
 EXAMPLES_DIR = File.expand_path("../examples", __dir__)
 LOGS_DIR = File.expand_path("../logs", __dir__)
+ROOT = File.expand_path("..", __dir__)
 CRYSTAL_CMD = ENV.fetch("CRYSTAL_CMD", "crystal")
 CRYSTAL_FLAGS = ENV.fetch("CRYSTAL_FLAGS", "")
 
@@ -37,7 +38,23 @@ end
 
 FileUtils.mkdir_p(LOGS_DIR)
 
-command = "#{CRYSTAL_CMD} build #{CRYSTAL_FLAGS} #{source} -o #{output}"
+# The minaudio shard (audio/microphone plugins) vendors its C — build
+# the static lib once on demand so examples that require it link (the
+# shard's `rake build` drops libminaudio.a into the project's lib/
+# through its lib->.. symlink). The extra -L is harmless for every
+# other example (an unsearched library dir changes nothing); the path
+# must be absolute — crystal's linker child runs with its own cwd.
+minaudio_lib = File.join(ROOT, "lib")
+if File.directory?(File.join(ROOT, "lib", "minaudio"))
+  unless File.exist?(File.join(minaudio_lib, "libminaudio.a"))
+    puts colorize("  Building miniaudio vendor C (first run)...", :cyan)
+    system("rake build", chdir: File.join(ROOT, "lib", "minaudio")) ||
+      puts(colorize("  [WARN] minaudio C build failed — audio examples will fail to link", :red))
+  end
+end
+link_flags = %(--link-flags "-L#{minaudio_lib}")
+
+command = "#{CRYSTAL_CMD} build #{CRYSTAL_FLAGS} #{link_flags} #{source} -o #{output}"
 
 start_time = Time.now
 stdout, stderr, status = Open3.capture3(command)

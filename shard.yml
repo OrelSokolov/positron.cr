@@ -18,6 +18,18 @@ targets:
   positron:
     main: src/positron/cli.cr
 
-dependencies: {}
+dependencies:
+  # Shared OS-integration ports (in-repo shard): the headless,
+  # backend-agnostic half of the system-ports surface. egui.cr
+  # consumes the same code by path — see sysports/README.md.
+  sysports:
+    path: sysports
+  # The audio/microphone plugins' native engine (vendored miniaudio C,
+  # built by `rake build` inside the shard). Opt-in at app level —
+  # apps that never play or capture sound link no audio code (the
+  # plugin is not required by src/positron.cr, cf. the sqlite plugin).
+  minaudio:
+    github: OrelSokolov/minaudio.cr
+    version: ">= 0.3.1"
 
 dev_dependencies: {}

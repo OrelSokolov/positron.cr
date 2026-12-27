@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Positron Audio Demo</title>
+  <style>
+{{CSS}}
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="logo">{{ICON_HTML}}</div>
+    <h1>Audio</h1>
+    <p class="subtitle">Playback and microphone capture through the Crystal Host.</p>
+
+    <div id="unsupported" class="result" style="display:none">
+      <pre>Native audio engine not available (mobile target or missing runner).</pre>
+    </div>
+
+    <div id="panel">
+      <div class="grid">
+        <button class="button" onclick="playBeep()">Play chime</button>
+        <button class="button" onclick="playLoop()">Play looped</button>
+        <button class="button" id="stopBtn" onclick="stopAll()" style="display:none">Stop all</button>
+        <button class="button" onclick="loadSample()">Load as sample</button>
+        <button class="button" id="sampleBtn" onclick="playSample()" style="display:none">Replay sample</button>
+      </div>
+
+      <label class="slider">
+        Master volume
+        <input type="range" id="master" min="0" max="100" value="100"
+               oninput="setMaster(this.value)">
+      </label>
+
+      <div class="mic">
+        <button class="button subtle" id="micBtn" onclick="toggleMic()">Open microphone</button>
+        <div class="meter"><div class="level" id="level"></div></div>
+      </div>
+
+      <div class="result" id="result">Click Play chime.</div>
+    </div>
+  </main>
+
+  <script>
+{{RUNTIME_JS}}
+  </script>
+  <script>
+{{HYDRATE_JS}};
+  </script>
+  <script>
+{{JS}}
+  </script>
+</body>
+</html>

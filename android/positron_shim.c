@@ -494,6 +494,8 @@ static struct ps_stream *ps_stream_ref(uint64_t id) {
 /* Drop a reference taken with ps_stream_ref. Frees the stream when it
  * was the last one — which only happens after nativeStreamClose
  * dropped the Java side's ref and removed it from the registry. */
+static void ps_stream_free(struct ps_stream *s);
+
 static void ps_stream_unref(struct ps_stream *s) {
   pthread_mutex_lock(&g_smtx);
   int last = --s->refs == 0;

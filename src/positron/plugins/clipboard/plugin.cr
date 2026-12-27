@@ -148,6 +148,12 @@ module Positron::Plugins
       end
     end
 
+    # Public host-side API (used by e.g. the share plugin's desktop
+    # fallback): write text to the clipboard through the adapter.
+    def write_text(text : String) : Bool
+      @adapter.write_text(text)
+    end
+
     private def image_data_uri : String?
       image = @adapter.read_image
       return nil unless image

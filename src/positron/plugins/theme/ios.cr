@@ -16,7 +16,8 @@ module Positron::Plugins
           mode: dark_mode? ? "dark" : "light",
           accent_color: nil,
           material_you: false,
-          high_contrast: high_contrast?
+          high_contrast: high_contrast?,
+          reduced_motion: reduced_motion?
         )
       end
       info
@@ -42,11 +43,18 @@ module Positron::Plugins
       LibUIKitAccessibility.UIAccessibilityDarkerSystemColorsEnabled
     end
 
-    # Plain C function (not a method) — new symbol, no clash with the
+    private def reduced_motion? : Bool
+      LibUIKitAccessibility.UIAccessibilityIsReduceMotionEnabled
+    end
+
+    # Plain C functions (not methods) — new symbols, no clash with the
     # one-fun-per-C-symbol rule. (The UIAccessibilityIs… spelling is an
-    # inline header wrapper; this is the exported UIKit symbol.)
+    # inline header wrapper; UIAccessibilityDarkerSystemColorsEnabled is
+    # the exported UIKit symbol, UIAccessibilityIsReduceMotionEnabled is
+    # the exported one for the motion flag.)
     lib LibUIKitAccessibility
       fun UIAccessibilityDarkerSystemColorsEnabled : Bool
+      fun UIAccessibilityIsReduceMotionEnabled : Bool
     end
   end
 end

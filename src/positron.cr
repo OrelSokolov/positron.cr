@@ -26,6 +26,16 @@ require "./positron/plugins/dialogs/plugin"
 require "./positron/plugins/lifecycle/plugin"
 require "./positron/plugins/permissions/plugin"
 require "./positron/plugins/camera/plugin"
+# The sysports parity surface (shared with egui.cr through the
+# sysports/ in-repo shard): desktop logic lives in the shard, mobile
+# adapters in each plugin's directory.
+require "./positron/plugins/shell/plugin"
+require "./positron/plugins/wake_lock/plugin"
+require "./positron/plugins/network/plugin"
+require "./positron/plugins/badge/plugin"
+require "./positron/plugins/haptics/plugin"
+require "./positron/plugins/share/plugin"
+require "./positron/plugins/storage/plugin"
 # Unix-only plugins: deep_links binds unix sockets, secure_storage links
 # OpenSSL. Gated so Windows builds (adapter stubs) stay dependency-free.
 # deep_links (AF_UNIX, Win10+) and secure_storage (Crystal's OpenSSL

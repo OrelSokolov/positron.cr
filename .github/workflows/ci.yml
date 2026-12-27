@@ -63,8 +63,28 @@ jobs:
       - name: Install Crystal
         uses: crystal-lang/install-crystal@v1
 
+      - name: Install shards
+        run: shards install
+
+      # The minaudio shard (audio/microphone plugins) vendors its C —
+      # compile the static lib once (the shard's rake build drops
+      # libminaudio.a into the project's lib/ through its lib->..
+      # symlink). Windows: skipped — the audio plugins stay an honest
+      # no-op there for now (known gap, see README); the example
+      # degrades to its unsupported panel.
+      - name: Build miniaudio vendor C
+        if: runner.os != 'Windows'
+        run: |
+          cd lib/minaudio
+          cc -O2 -fPIC -c ext/miniaudio.c -o ext/miniaudio.o
+          ar rcs lib/libminaudio.a ext/miniaudio.o
+
       - name: Spec
         run: crystal spec --no-color
+
+      - name: Spec (sysports shard)
+        run: crystal spec --no-color
+        working-directory: sysports
 
       # No single binary: every example in examples/<name>/<name>.cr is an
       # app of its own, so just build them all (mirrors `rake build:examples`,
@@ -74,12 +94,22 @@ jobs:
         run: |
           set -uo pipefail
           status=0
+          # Absolute -L: crystal's linker child runs with its own cwd;
+          # harmless for examples that don't link minaudio.
+          LINK_FLAGS=""
+          if [[ "$RUNNER_OS" != "Windows" ]]; then
+            LINK_FLAGS="--link-flags \"-L$(pwd)/lib\""
+          fi
           for dir in examples/*/; do
             name="$(basename "$dir")"
             src="examples/$name/$name.cr"
             [ -f "$src" ] || continue
+            if [[ "$RUNNER_OS" == "Windows" && "$name" == "audio_demo" ]]; then
+              echo "$name: SKIPPED (minaudio vendor C not wired on Windows yet)"
+              continue
+            fi
             echo "::group::Build $name"
-            if crystal build "$src" -o "examples/$name/$name" --no-color; then
+            if crystal build "$src" -o "examples/$name/$name" --no-color $LINK_FLAGS; then
               echo "$name: OK"
             else
               echo "$name: FAILED"
@@ -99,3 +129,21 @@ jobs:
           fi
           echo "::endgroup::"
           exit $status
+
+      # Binaries land as per-OS artifacts so a build can be downloaded
+      # and smoke-tested by hand ( positron CLI + the example apps;
+      # sources, debug .dwarf files and frontend dirs are left out —
+      # only the built executables matter here, .exe on Windows ).
+      - name: Upload binaries
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: positron-${{ matrix.os }}
+          path: |
+            bin/positron*
+            examples/*/*
+            !examples/*/*.cr
+            !examples/*/*.dwarf
+            !examples/*/frontend/**
+          if-no-files-found: error
+          retention-days: 14

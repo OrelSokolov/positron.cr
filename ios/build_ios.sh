@@ -99,7 +99,7 @@ OBJ="$BUILD/app.o"
 echo "==> cross-compiling $SOURCE"
 cross_ok=0
 for attempt in 1 2 3; do
-  if CRYSTAL_PATH="$ROOT/src:$IOS_CRYSTAL_SRC" \
+  if CRYSTAL_PATH="$ROOT/src:$ROOT/lib:$IOS_CRYSTAL_SRC" \
       "$IOS_CRYSTAL" build --cross-compile --no-color \
       --target="arm64-apple-ios${DEPLOYMENT_TARGET}-simulator" \
       -o "$BUILD/app" "$SOURCE" >"$BUILD/cross.log" 2>&1; then
@@ -122,9 +122,26 @@ fi
 [[ -f "$OBJ" ]] || { echo "error: cross-compilation produced no object file" >&2; cat "$BUILD/cross.log"; exit 1; }
 
 # 2) Link: driver + app + Boehm + PCRE2 + UIKit/WebKit frameworks.
+#    The minaudio shard (audio/microphone plugins) vendors its C —
+#    compile the per-target object here and link it (apps that don't
+#    require the runner just carry a dead .o).
+MINAUDIO_OBJ="$BUILD/miniaudio.o"
+if [[ -f "lib/minaudio/ext/miniaudio.c" ]]; then
+  echo "==> compiling miniaudio for the simulator"
+  # -x objective-c: miniaudio's Apple path pulls Foundation headers
+  # (ObjC syntax) — the same treatment the egui.cr mac shim gets.
+  cc -O2 -target "arm64-apple-ios${DEPLOYMENT_TARGET}-simulator" -isysroot "$SDK" \
+     -x objective-c -DMA_NO_RUNTIME_LINKING=1 \
+     -c lib/minaudio/ext/miniaudio.c -o "$MINAUDIO_OBJ"
+else
+  echo "warning: lib/minaudio not installed — audio apps will fail to link" >&2
+  MINAUDIO_OBJ=""
+fi
+
 echo "==> linking $APP_EXECUTABLE"
 cc -O2 -target "arm64-apple-ios${DEPLOYMENT_TARGET}-simulator" -isysroot "$SDK" \
   ios/main.c "$OBJ" \
+  ${MINAUDIO_OBJ:+$MINAUDIO_OBJ} \
   "$IOS_LIBDIR/pcre2/build-ios-sim/libpcre2-8.a" \
   "$IOS_LIBDIR/bdwgc/build-ios-sim/libgc.a" \
   -liconv -lz \
@@ -132,6 +149,7 @@ cc -O2 -target "arm64-apple-ios${DEPLOYMENT_TARGET}-simulator" -isysroot "$SDK" 
   -framework UniformTypeIdentifiers \
   -framework CoreFoundation -framework CoreGraphics \
   -framework CoreMedia -framework CoreVideo \
+  -framework CoreAudio -framework AudioToolbox -framework AVFoundation \
   -o "$BUILD/$APP_EXECUTABLE"
 
 # 3) Bundle.

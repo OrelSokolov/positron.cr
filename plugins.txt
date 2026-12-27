@@ -10,13 +10,13 @@
 | 3   | Local Notifications             | U         | Scheduled, with actions and channels                      |
 | 4   | Storage / Preferences           | U         | Key-value, UserDefaults, SharedPreferences, registry      |
 | 5   | Secure Storage / Keychain       | U         | Tokens, passwords, certificates                           |
-| 6   | File System Access              | U         | App dirs, temp, read/write, paths                         |
+| 6   | File System Access              | U         | DONE + storage/SAF trees (storage.*; content:// handles)  |
 | 7   | Permissions Manager             | U         | Request and check OS permissions                          |
 | 8   | App Lifecycle                   | U         | resume / pause / terminate / background                   |
 | 9   | Deep Links / URL Schemes        | U         | Custom schemes, universal links, app links                |
 | 10  | Clipboard                       | U         | Text, images, files                                       |
 | 11  | Dialogs & Alerts                | U         | Alert, confirm, prompt, toast/snackbar                    |
-| 12  | Share Sheet / Intent            | U         | Cross-app sharing                                         |
+| 12  | Share Sheet / Intent            | U         | DONE (plugins/share; ACTION_SEND / UIActivityViewController / clipboard fallback) |
 | 13  | Logger / Crash Reporter         | U         | Console, file log, crash dumps                            |
 | 14  | App Info / Version / Package    | U         | Version, build, bundle ID, install source                 |
 | 15  | System Tray / Status Bar        | U         | Already on Linux; need macOS/Windows shims                |
@@ -32,10 +32,10 @@
 | 21  | Save File Dialog                | U         | With type/extension filter                                |
 | 22  | Drag and Drop                   | U         | Files, text, URLs                                         |
 | 23  | Camera                          | U         | Photo/video capture                                       |
-| 24  | Microphone / Audio Recorder     | U         | Audio recording                                           |
+| 24  | Microphone / Audio Recorder     | U         | DONE desktops (plugins/microphone; pull model, base64 PCM; Android/iOS future) |
 | 25  | Photo Gallery / Media Library   | U         | Access device photos/videos                               |
 | 26  | Image Picker                    | U         | Select one or many images                                 |
-| 27  | Audio Player                    | U         | Local and background playback                             |
+| 27  | Audio Player                    | U         | DONE desktops (plugins/audio; minaudio; samples/buses/streams; mobile future) |
 | 28  | Video Player                    | U         | Native video player surface                               |
 | 29  | Geolocation                     | U         | GPS, coordinates, geofences                               |
 | 30  | Sensors                         | M ±D      | Accelerometer, gyroscope, magnetometer                    |
@@ -45,11 +45,11 @@
 | 32  | Push Notifications              | M ±D      | FCM, APNs                                                 |
 | 33  | Background Fetch / Tasks        | M ±D      | Periodic background work                                  |
 | 34  | SQLite / Local Database         | U         | Embedded local database                                   |
-| 36  | Badges                          | U         | App icon badge + tray badge                               |
+| 36  | Badges                          | U         | DONE (plugins/badge; macOS dock tile, iOS icon; unsupported elsewhere) |
 | 37  | Progress / Taskbar Progress     | U         | Taskbar, Dock, notification progress                      |
 | 38  | Global Hotkeys                  | D         | Shortcuts without focus                                   |
 | 39  | System Sounds                   | U         | Native OS sounds                                          |
-| 40  | Haptic / Vibration              | U         | Patterns and intensity                                    |
+| 40  | Haptic / Vibration              | U         | DONE (plugins/haptics; Vibrator / UIFeedbackGenerator; desktop no-op) |
 
 # Tier 3 — Device & System Integration
 
@@ -60,9 +60,9 @@
 | 43  | SMS                             | M         | Read/send SMS                                             |
 | 45  | NFC                             | M         | Read/write NFC tags                                       |
 | 46  | Bluetooth / BLE                 | U         | Scan, connect, GATT                                       |
-| 47  | WiFi Info                       | U         | Status, SSID (limited on iOS)                             |
+| 47  | WiFi Info                       | U         | DONE (plugins/network; state + wifi radio; SSID not exposed) |
 | 48  | Battery Status                  | U         | Level, charging, power save mode                          |
-| 49  | Power Management                | U         | Sleep detection, wake lock                                |
+| 49  | Power Management                | U         | DONE (plugins/wake_lock; sleep detection later)           |
 | 50  | Torch / Flashlight              | M         | Toggle camera flash                                       |
 | 51  | Barcode / QR Scanner            | U         | Barcode scanning                                          |
 | 52  | Document Scanner                | U         | Document scanning                                         |

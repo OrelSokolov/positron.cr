@@ -297,8 +297,13 @@ def android_ensure_device(sdk, adb)
   abort "AVD '#{avd}' did not finish booting within 10 minutes"
 end
 
-desc "Run the test suite"
-task :spec do
+desc "Run the sysports shard specs (the shared OS-integration ports)"
+task :sysports_spec do
+  sh "#{CRYSTAL_CMD} spec", chdir: File.join(ROOT, "sysports")
+end
+
+desc "Run the test suite (positron + sysports shard)"
+task :spec => :sysports_spec do
   sh "#{CRYSTAL_CMD} spec"
 end
 

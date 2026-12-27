@@ -1,5 +1,7 @@
 # Positron — Electron on Crystal
 
+[![CI](https://github.com/OrelSokolov/positron.cr/actions/workflows/ci.yml/badge.svg)](https://github.com/OrelSokolov/positron.cr/actions/workflows/ci.yml)
+
 **Positron is a cross-platform UI framework for building desktop apps with a
 JS + CSS frontend and a Crystal backend — Electron's model, with Crystal
 instead of Node.js, and without the bundled Chromium**: the OS WebView
@@ -36,6 +38,20 @@ end
 
 This repository contains the reference implementation of the
 **Positron Host-Shim Pattern** described in `positron-architecture.md`.
+
+## The `sysports` shared shard
+
+The headless, backend-agnostic half of the OS-integration surface
+(user dirs, app config files, shell open/reveal, connectivity walk,
+wake lock, haptics, badge, share, reduced-motion) lives in the
+in-repo shard **`sysports/`** — extracted from egui.cr's
+`Egui::SystemPorts` desktop logic, wired into positron through a path
+dependency. egui.cr consumes the same code (`path:
+../positron.cr/sysports`), so the platform mappings that rarely change
+live exactly once. Rule: the shard stays stdlib/C-FFI/subprocess-only —
+no ObjC (positron's one-`objc_msgSend` rule), no JNI; the repos keep
+their native adapters and install runners where the shard has hooks.
+Demo: `examples/system_integration`.
 
 ## Status checklist
 
@@ -144,9 +160,56 @@ What is already there ✔ and what is still needed ☐:
       Note: `navigator.mediaDevices` requires a secure context — serve
       the frontend with `serve_directory` (dev) or a custom URI scheme,
       not `load_html`
+- [x] Shell integration: `shell.open_url` / `shell.reveal` /
+      `shell.open_path` (default browser, file manager, default app) —
+      desktop logic shared with egui.cr through the in-repo `sysports`
+      shard (xdg-open / `open` / `ShellExecuteW`); Android ACTION_VIEW,
+      iOS UIApplication
+- [x] Network connectivity (`network.state` / `network.online` /
+      `network.wifi_enabled`): getifaddrs walk on Linux/BSD,
+      CoreWLAN Wi-Fi classifier on macOS, GetAdaptersAddresses on
+      Windows, ConnectivityManager on Android (iOS: Unknown for now)
+- [x] Wake lock (`wake_lock.acquire/release/held`): IOPMAssertion
+      (macOS), SetThreadExecutionState (Windows),
+      org.freedesktop.ScreenSaver D-Bus inhibition (Linux),
+      FLAG_KEEP_SCREEN_ON (Android), idleTimerDisabled (iOS)
+- [x] Badge (`badge.set/clear/supported`): dock tile on macOS, app icon
+      on iOS; honest unsupported elsewhere
+- [x] Haptics (`haptics.tap/vibrate`): Vibrator on Android,
+      UIFeedbackGenerator on iOS, silent no-op on desktops
+- [x] Share sheet (`share.text`): ACTION_SEND chooser on Android,
+      UIActivityViewController on iOS, clipboard fallback on desktop
+- [x] Audio playback (opt-in, `plugins.txt` #27): `audio.play` /
+      `play_stream` / samples / buses / master volume — the
+      Sysports::Audio port in the shard + platform runners
+      (`plugins/audio/`): minaudio on desktops and iOS
+      (build_ios.sh compiles the per-target object), the Java
+      MediaPlayer pool on Android (bridge methods — no C in the APK).
+      Demo: `examples/audio_demo` (desktop, Android APK, iOS sim)
+- [x] Microphone capture (opt-in, `plugins.txt` #24): pull model —
+      `microphone.open` / `read` (base64 f32 PCM) / `stop` / `close`;
+      minaudio ring on desktops/iOS, AudioRecord + Java-side f32 ring
+      on Android (RECORD_AUDIO gated through the permissions bridge);
+      macOS needs a bundled `.app` for the TCC prompt.
+- [x] Storage / SAF trees (`plugins.txt` #6+#20 follow-up): the
+      handle model over real paths and `content://` document uris —
+      `storage.*` (stat/entries/read/write/create/delete/rename,
+      resolve/write_rel/mkdir_rel, collision-safe `import_file`),
+      `storage.pick_folder` (the SAF tree picker with a persistable
+      grant). The Sysports::Storage/FileImport ports live in the
+      shard (desktop paths built in, SAF through an installable
+      bridge); the Android host installs the JNI-backed bridge
+      (DocumentsContract over ContentResolver). Demo:
+      `examples/storage_demo`
+- [x] Theme carries `reduced_motion` (prefers-reduced-motion:
+      NSWorkspace on macOS, enable-animations on GNOME,
+      UIAccessibility on iOS); `fs.user_dir` exposes the known/XDG
+      user folders (documents, downloads, pictures, …)
 - [ ] Local (scheduled) notifications with actions
-- [ ] Share sheet, badges, taskbar progress, global hotkeys, system sounds
-- [ ] Media & hardware plugins (camera, microphone, audio/video player,
+- [ ] Taskbar progress, global hotkeys, system sounds
+- [ ] Media & hardware plugins remaining (microphone is done for
+      desktops;
+      audio/video player native mobile surfaces,
       geolocation, sensors, biometrics) — Tier 2+ in `plugins.txt`;
       frontend `getUserMedia` already works (see media permissions
       above). Native camera capture exists for iOS (the camera plugin's
@@ -243,7 +306,7 @@ there — WKWebView consumes file drops with no public hook). Legend: ✅ works 
 | Devtools | ✅ | ✅ (right-click Inspect / `_inspectElement`) | 🔶 (F12 in dev builds; the window API raises) | 🔶 (debuggable builds) |
 | Drag & drop (`dnd.files`) | ✅ | ❌ (WKWebView consumes drops) | ❌ | ❌ |
 | Media permissions (`getUserMedia`) | ✅ | ✅ (packaged `.app` only — bare binaries get no system prompt) | ✅ | ✅ (WebView grants; OS runtime permissions via the permissions plugin) |
-| All 16 core plugins (clipboard, fs, dialogs, …) | ✅ | ✅ | ✅ | 🔶 (clipboard/theme/display/preferences/lifecycle/file_picker/save_file_dialog/dialogs/notifications/permissions/camera real; secure_storage absent — Keystore future work) |
+| All core plugins (clipboard, fs, dialogs, shell, network, wake_lock, badge, haptics, share, …) | ✅ | ✅ | ✅ | 🔶 (clipboard/theme/display/preferences/lifecycle/file_picker/save_file_dialog/dialogs/notifications/permissions/camera real; shell/wake_lock/network/haptics/share/user_dirs real — Java bridge; secure_storage absent — Keystore future work) |
 | Packaging | ✅ .desktop / AppImage / deb | ✅ .app + codesign (dmg pending) | ✅ MSI via `crosspack pack` | ✅ APK via `rake build:android` (debug-signed) |
 | `positron package` | ✅ | ✅ (`.app`; `MACOS_SIGN_IDENTITY`, `MACOS_BUNDLE_ID`) | ❌ (use `crosspack pack`) | ❌ (use `rake build:android`) |
 
@@ -819,6 +882,40 @@ subscribers. Window events, `dnd.files` (drag & drop),
 `permission.requested` (every WebView permission grant — camera,
 microphone, geolocation, …), `lifecycle.*`, `deep_link.opened` and
 plugin callbacks all use it.
+
+## Opt-in audio & microphone plugins
+
+Sound playback and capture link native C (the minaudio shard, vendored
+miniaudio) — opt-in exactly like SQLite, so apps that never play or
+capture audio link no audio code:
+
+```crystal
+require "positron/plugins/audio/runner"      # native engine (links C)
+require "positron/plugins/audio/plugin"      # audio.* commands
+require "positron/plugins/microphone/plugin" # microphone.* commands
+```
+
+```javascript
+await Positron.audio.play(path, { volume: 0.8, loop: true }); // fire-and-forget
+const music = await Positron.audio.play_stream(path, { bus: "music" });
+await Positron.audio.set_volume(music.id, 0.5);
+await Positron.audio.bus_volume("music", 0.7);
+
+const mic = await Positron.microphone.open({ sampleRate: 48000 });
+const chunk = await Positron.microphone.read({ id: mic.id }); // base64 f32 PCM
+```
+
+The shard's C builds on demand (`rake build:examples` / `exe/build-example`
+compile it on first use; CI has a dedicated step). Android routes to
+the Java MediaPlayer pool / AudioRecord ring through the bridge (no C
+in the APK); iOS compiles the per-target miniaudio object in
+`build_ios.sh`. Windows audio: not wired yet (known gap — the example
+skips there). On macOS the microphone needs a bundled `.app` (TCC —
+same as the camera plugin). PCM rides the JSON bridge as base64: fine
+for recorder clips and level meters; high-rate binary streaming
+belongs on the virtual HTTP host (future work). Demo:
+`examples/audio_demo` (desktop, `rake run:android:audio_demo`,
+`rake run:ios:audio_demo`).
 
 ## Opt-in SQLite plugin
 

@@ -24,9 +24,19 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.database.Cursor;
+import android.media.AudioFormat;
+import android.media.AudioRecord;
+import android.media.MediaPlayer;
+import android.media.MediaRecorder;
 import android.net.Uri;
+import android.provider.DocumentsContract;
+import android.net.ConnectivityManager;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
 import android.util.Base64;
 import android.util.DisplayMetrics;
 import android.webkit.JavascriptInterface;
@@ -56,6 +66,7 @@ public class PositronActivity extends Activity {
     private static final int REQ_PERMISSIONS = 2001;
     private static final int SAF_OPEN = 1;
     private static final int SAF_CREATE = 2;
+    private static final int SAF_TREE = 3;
     private static final String NOTIFICATION_CHANNEL = "positron";
     public static final String NOTIFICATION_CLICK_ACTION =
             "com.positron.shim.NOTIFICATION_CLICK";
@@ -66,6 +77,11 @@ public class PositronActivity extends Activity {
     // Staged content for a pending ACTION_CREATE_DOCUMENT roundtrip,
     // keyed by seq — written to the picked URI in onActivityResult.
     private final HashMap<Integer, String> pendingSaveContent = new HashMap<>();
+
+    // The kind (SAF_*) of each pending picker roundtrip, keyed by seq —
+    // onActivityResult needs it to tell a tree pick (URI as-is) from an
+    // open pick (copy into the cache dir).
+    private final HashMap<Integer, Integer> pendingSafKinds = new HashMap<>();
 
     // ==== Native entry points (android/positron_shim.c) ====
     private native void nativeInit(Object activity, Object webView, Object bridge);
@@ -212,12 +228,29 @@ public class PositronActivity extends Activity {
 
     private void handleSafResult(int seq, int resultCode, Intent data) {
         String content = pendingSaveContent.remove(seq);
+        Integer kindBoxed = pendingSafKinds.remove(seq);
+        int kind = kindBoxed != null ? kindBoxed : 0;
         Uri uri = (resultCode == RESULT_OK && data != null) ? data.getData() : null;
         if (uri == null) {
             nativeEvent("saf_result", "{\"seq\":" + seq + ",\"canceled\":true}");
             return;
         }
         try {
+            if (kind == SAF_TREE) {
+                // The tree pick: keep the grant alive beyond the reboot
+                // and hand the raw tree URI to the storage plugin.
+                try {
+                    getContentResolver().takePersistableUriPermission(uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                    | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                } catch (SecurityException e) {
+                    // Some providers refuse persistable grants — the
+                    // session-scoped grant still works until reboot.
+                }
+                nativeEvent("saf_result", "{\"seq\":" + seq
+                        + ",\"path\":" + jsonEscape(uri.toString()) + "}");
+                return;
+            }
             if (content != null) {
                 // ACTION_CREATE_DOCUMENT: the adapter stages the payload,
                 // the OS picked the destination — write it now.
@@ -567,16 +600,30 @@ public class PositronActivity extends Activity {
          * Start a SAF picker roundtrip. kind: 1 = open (the pick is
          * copied into the cache dir, the result path is readable),
          * 2 = create (`content` is staged and written to the picked
-         * destination; the result path is the content:// URI).
+         * destination; the result path is the content:// URI),
+         * 3 = tree (ACTION_OPEN_DOCUMENT_TREE: the result is the raw
+         * tree content:// URI with a persistable grant taken — the
+         * storage plugin turns it into a root handle).
          */
         public boolean safStart(int seq, int kind, String mime,
                                 String defaultName, String content) {
-            Intent intent = new Intent(kind == SAF_CREATE
-                    ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT);
-            intent.addCategory(Intent.CATEGORY_OPENABLE);
-            intent.setType(mime == null || mime.isEmpty() ? "*/*" : mime);
-            if (kind == SAF_CREATE && defaultName != null && !defaultName.isEmpty()) {
-                intent.putExtra(Intent.EXTRA_TITLE, defaultName);
+            Intent intent;
+            if (kind == SAF_CREATE) {
+                intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType(mime == null || mime.isEmpty() ? "*/*" : mime);
+                if (defaultName != null && !defaultName.isEmpty()) {
+                    intent.putExtra(Intent.EXTRA_TITLE, defaultName);
+                }
+            } else if (kind == SAF_TREE) {
+                intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                intent.addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                        | Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            } else {
+                intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType(mime == null || mime.isEmpty() ? "*/*" : mime);
             }
             final Intent finalIntent = intent;
             runOnUiThread(new Runnable() {
@@ -584,10 +631,12 @@ public class PositronActivity extends Activity {
                     if (kind == SAF_CREATE && content != null) {
                         pendingSaveContent.put(seq, content);
                     }
+                    pendingSafKinds.put(seq, kind);
                     try {
                         startActivityForResult(finalIntent, REQ_SAF_BASE + seq);
                     } catch (ActivityNotFoundException e) {
                         pendingSaveContent.remove(seq);
+                        pendingSafKinds.remove(seq);
                         nativeEvent("saf_result",
                                 "{\"seq\":" + seq + ",\"canceled\":true}");
                     }
@@ -802,6 +851,683 @@ public class PositronActivity extends Activity {
                 }
             });
             return false;
+        }
+
+        // ==== Plugin executors: shell / wake lock / haptics / network /
+        // share / user dirs (sysports parity surface, from Crystal) ====
+
+        /**
+         * ACTION_VIEW for a http/https URL — the default browser.
+         * False when no handler exists (the URL never leaves the app).
+         */
+        public boolean openUrl(final String url) {
+            final Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        startActivity(intent);
+                    } catch (ActivityNotFoundException e) {
+                        // dropped — the boolean answer is computed below
+                    }
+                }
+            });
+            return getPackageManager().queryIntentActivities(intent, 0).size() > 0;
+        }
+
+        /**
+         * ACTION_VIEW on a SAF folder document uri (the tree-scoped
+         * grant is already ours — no FileProvider). Real paths are
+         * unviewable (app dirs are closed to the file manager since
+         * Android 11) and return false.
+         */
+        public boolean viewDir(final String uri) {
+            try {
+                final Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(uri));
+                intent.setType(android.provider.DocumentsContract.Document.MIME_TYPE_DIR);
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                if (getPackageManager().queryIntentActivities(intent, 0).isEmpty()) {
+                    return false;
+                }
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        try { startActivity(intent); } catch (Exception e) { /* refused */ }
+                    }
+                });
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        /**
+         * ACTION_VIEW with the MIME type the ContentResolver reports
+         * for a content:// document uri (a SAF file pick), the read
+         * grant forwarded to the viewer. Real paths are unlaunchable
+         * (file:// URIs are FileUriExposedException) and return
+         * false.
+         */
+        public boolean viewFile(final String uri) {
+            try {
+                android.net.Uri parsed = Uri.parse(uri);
+                String mime = getContentResolver().getType(parsed);
+                if (mime == null) mime = "application/octet-stream";
+                final Intent intent = new Intent(Intent.ACTION_VIEW, parsed);
+                intent.setType(mime);
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                if (getPackageManager().queryIntentActivities(intent, 0).isEmpty()) {
+                    return false;
+                }
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        try { startActivity(intent); } catch (Exception e) { /* refused */ }
+                    }
+                });
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        /** FLAG_KEEP_SCREEN_ON on the Activity window. */
+        public boolean keepScreenOn(final boolean on) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    if (on) {
+                        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    } else {
+                        getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    }
+                }
+            });
+            return true;
+        }
+
+        /**
+         * Haptic feedback. style: 0 light, 1 medium, 2 heavy,
+         * 3 selection; ms > 0 = a plain timed buzz (iOS approximates it
+         * with an impact — Android has the real thing). The VIBRATE
+         * permission is a normal one — no runtime dialog.
+         */
+        public void haptic(final int style, final int ms) {
+            Vibrator v = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+            if (v == null) return;
+            try {
+                if (Build.VERSION.SDK_INT >= 26) {
+                    // One-shots with amplitude presets keep the symbol
+                    // surface at API 26 (createPredefined's EFFECT_*
+                    // constants are 29+/30+ and trip older javac
+                    // targets); the styles map onto duration+amplitude.
+                    int duration = ms > 0 ? ms : (style == 2 ? 40 : style == 3 ? 10 : 25);
+                    int amplitude = style == 2 ? 255 : style == 3 ? 80 : 160;
+                    v.vibrate(VibrationEffect.createOneShot(duration, amplitude));
+                } else {
+                    v.vibrate(ms > 0 ? ms : 25);
+                }
+            } catch (Exception e) {
+                // Fire-and-forget contract — never crash the app.
+            }
+        }
+
+        /**
+         * Connectivity flags: -1 = bridge unavailable, 0 = offline,
+         * 1 = Wi-Fi connected, 2 = online over anything else, +4 = the
+         * Wi-Fi radio is on (not necessarily associated). ACCESS_WIFI_
+         * STATE is a normal permission.
+         */
+        public int networkState() {
+            try {
+                ConnectivityManager cm = (ConnectivityManager)
+                        getSystemService(Context.CONNECTIVITY_SERVICE);
+                android.net.NetworkInfo active = cm == null ? null : cm.getActiveNetworkInfo();
+                int state;
+                if (active != null && active.isConnected()) {
+                    state = active.getType() == ConnectivityManager.TYPE_WIFI ? 1 : 2;
+                } else {
+                    state = 0;
+                }
+                WifiManager wm = (WifiManager) getApplicationContext()
+                        .getSystemService(Context.WIFI_SERVICE);
+                if (wm != null && wm.isWifiEnabled()) state |= 4;
+                return state;
+            } catch (Exception e) {
+                return -1;
+            }
+        }
+
+        /** The ACTION_SEND chooser — fire-and-forget, UI-marshalled. */
+        public boolean shareText(final String subject, final String text) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    Intent send = new Intent(Intent.ACTION_SEND);
+                    send.setType("text/plain");
+                    send.putExtra(Intent.EXTRA_SUBJECT, subject);
+                    send.putExtra(Intent.EXTRA_TEXT, text);
+                    try {
+                        startActivity(Intent.createChooser(send, subject));
+                    } catch (Exception e) {
+                        // no handler — the call still answered true; the
+                        // chooser refusal is not actionable data
+                    }
+                }
+            });
+            return true;
+        }
+
+        /**
+         * Sandbox dirs for the sysports UserDirs override. which:
+         * 0 files, 1 cache, 2 home (package dir), 3 documents,
+         * 4 downloads, 5 pictures, 6 music, 7 videos — the per-type
+         * external app dirs (Android/data/<pkg>/…); null without
+         * external storage.
+         */
+        public String userDir(int which) {
+            try {
+                switch (which) {
+                    case 0: return getFilesDir().getAbsolutePath();
+                    case 1: return getCacheDir().getAbsolutePath();
+                    case 2: return getFilesDir().getParentFile().getAbsolutePath();
+                    default: {
+                        String type;
+                        if (which == 3) type = android.os.Environment.DIRECTORY_DOCUMENTS;
+                        else if (which == 4) type = android.os.Environment.DIRECTORY_DOWNLOADS;
+                        else if (which == 5) type = android.os.Environment.DIRECTORY_PICTURES;
+                        else if (which == 6) type = android.os.Environment.DIRECTORY_MUSIC;
+                        else if (which == 7) type = android.os.Environment.DIRECTORY_MOVIES;
+                        else return null;
+                        File dir = getExternalFilesDir(type);
+                        return dir != null ? dir.getAbsolutePath() : null;
+                    }
+                }
+            } catch (Exception e) {
+                return null;
+            }
+        }
+
+        // ==== Plugin executors: audio playback (MediaPlayer pool) and
+        // microphone capture (AudioRecord ring) — the sysports
+        // Audio/Microphone runners live in Crystal
+        // (src/positron/plugins/audio/android_runner.cr) and call
+        // these through the JNI bridge. Volume travels as an int
+        // percent (the bridge takes no float args); the base × bus ×
+        // master math stays in Crystal. ====
+
+        private final Object audioLock = new Object();
+        private final java.util.HashMap<Integer, MediaPlayer> audioPlayers =
+                new java.util.HashMap<>();
+        private int nextAudioId = 1;
+        private String sAudioLastError = null;
+
+        /**
+         * Start a sound: a fresh MediaPlayer (async-prepare, starts
+         * itself when ready). Returns the pool id (0 = refused, reason
+         * in audioLastError).
+         */
+        public int audioPlay(final String path, final boolean loop, int volumePct) {
+            synchronized (audioLock) {
+                try {
+                    final MediaPlayer mp = new MediaPlayer();
+                    mp.setDataSource(path);
+                    mp.setLooping(loop);
+                    final int id = nextAudioId++;
+                    mp.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+                        @Override public void onPrepared(MediaPlayer p) {
+                            try { p.start(); } catch (Exception e) { /* raced a stop */ }
+                        }
+                    });
+                    mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+                        @Override public boolean onError(MediaPlayer p, int what, int extra) {
+                            sAudioLastError = "MediaPlayer error " + what + "/" + extra;
+                            releasePlayer(id);
+                            return true;
+                        }
+                    });
+                    mp.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
+                        @Override public void onCompletion(MediaPlayer p) {
+                            if (!p.isLooping()) releasePlayer(id);
+                        }
+                    });
+                    float v = Math.max(0, Math.min(100, volumePct)) / 100f;
+                    mp.setVolume(v, v);
+                    mp.prepareAsync();
+                    audioPlayers.put(id, mp);
+                    sAudioLastError = null;
+                    return id;
+                } catch (Exception e) {
+                    sAudioLastError = String.valueOf(e.getMessage());
+                    return 0;
+                }
+            }
+        }
+
+        private void releasePlayer(int id) {
+            synchronized (audioLock) {
+                MediaPlayer mp = audioPlayers.remove(id);
+                if (mp == null) return;
+                try { mp.stop(); } catch (Exception e) { /* not started */ }
+                try { mp.release(); } catch (Exception e) { /* already gone */ }
+            }
+        }
+
+        public void audioStop(int id) {
+            releasePlayer(id);
+        }
+
+        public void audioStopAll() {
+            Integer[] ids;
+            synchronized (audioLock) {
+                ids = audioPlayers.keySet().toArray(new Integer[0]);
+            }
+            for (int id : ids) releasePlayer(id);
+        }
+
+        public void audioSetVolume(int id, int volumePct) {
+            synchronized (audioLock) {
+                MediaPlayer mp = audioPlayers.get(id);
+                if (mp == null) return;
+                float v = Math.max(0, Math.min(100, volumePct)) / 100f;
+                try { mp.setVolume(v, v); } catch (Exception e) { /* mid-release */ }
+            }
+        }
+
+        /** True while the player lives in the pool (incl. prepare window). */
+        public int audioPlaying(int id) {
+            synchronized (audioLock) {
+                return audioPlayers.containsKey(id) ? 1 : 0;
+            }
+        }
+
+        public void audioPause(int id) {
+            synchronized (audioLock) {
+                MediaPlayer mp = audioPlayers.get(id);
+                if (mp == null) return;
+                try { mp.pause(); } catch (Exception e) { /* not prepared yet */ }
+            }
+        }
+
+        public void audioResume(int id) {
+            synchronized (audioLock) {
+                MediaPlayer mp = audioPlayers.get(id);
+                if (mp == null) return;
+                try { mp.start(); } catch (Exception e) { /* not prepared yet */ }
+            }
+        }
+
+        /** Position / duration in milliseconds (0 in idle states). */
+        public int audioCursor(int id) {
+            synchronized (audioLock) {
+                MediaPlayer mp = audioPlayers.get(id);
+                if (mp == null) return 0;
+                try { return mp.getCurrentPosition(); } catch (Exception e) { return 0; }
+            }
+        }
+
+        public int audioLength(int id) {
+            synchronized (audioLock) {
+                MediaPlayer mp = audioPlayers.get(id);
+                if (mp == null) return 0;
+                try { return mp.getDuration(); } catch (Exception e) { return 0; }
+            }
+        }
+
+        /** The last playback refusal; null after a successful play. */
+        public String audioLastError() {
+            return sAudioLastError;
+        }
+
+        // ---- Microphone: AudioRecord → bounded f32 ring → base64 ----
+
+        private final Object micLock = new Object();
+        private final java.util.HashMap<Integer, MicRing> micRings =
+                new java.util.HashMap<>();
+        private int nextMicId = 1;
+        private String sMicLastError = null;
+
+        /**
+         * A live capture: AudioRecord on its own thread pushing f32
+         * samples into a circular ring (oldest dropped when full —
+         * the pull model never blocks the audio thread). Bridge
+         * methods drain the ring under micLock.
+         */
+        private final class MicRing {
+            final AudioRecord recorder;
+            final Thread thread;
+            final float[] ring;
+            final int channels;
+            int head = 0;   // next write slot
+            int count = 0;  // samples in the ring
+            volatile boolean capturing = true;
+
+            MicRing(int sampleRate, int channels, int ringFrames) throws Exception {
+                this.channels = channels;
+                this.ring = new float[ringFrames * channels];
+                int channelMask = channels >= 2
+                        ? AudioFormat.CHANNEL_IN_STEREO : AudioFormat.CHANNEL_IN_MONO;
+                int minBuf = AudioRecord.getMinBufferSize(sampleRate, channelMask,
+                        AudioFormat.ENCODING_PCM_16BIT);
+                this.recorder = new AudioRecord(MediaRecorder.AudioSource.MIC,
+                        sampleRate, channelMask, AudioFormat.ENCODING_PCM_16BIT,
+                        Math.max(minBuf * 2, 4096));
+                if (this.recorder.getState() != AudioRecord.STATE_INITIALIZED) {
+                    this.recorder.release();
+                    throw new Exception("AudioRecord failed to initialize");
+                }
+                this.thread = new Thread(new Runnable() {
+                    @Override public void run() { captureLoop(); }
+                }, "positron-mic");
+                this.thread.start();
+            }
+
+            private void captureLoop() {
+                android.media.AudioRecord rec = recorder;
+                short[] chunk = new short[1024];
+                rec.startRecording();
+                while (capturing) {
+                    int n;
+                    try { n = rec.read(chunk, 0, chunk.length); } catch (Exception e) { break; }
+                    if (n <= 0) continue;
+                    synchronized (MicRing.this) {
+                        for (int i = 0; i < n; i++) {
+                            ring[head] = chunk[i] / 32768f;
+                            head = (head + 1) % ring.length;
+                            if (count < ring.length) count++;
+                        }
+                    }
+                }
+                try { rec.stop(); } catch (Exception e) { /* already stopped */ }
+            }
+
+            synchronized int availableFrames() {
+                return count / channels;
+            }
+
+            /** Up to maxFrames frames, little-endian f32 interleaved. */
+            synchronized byte[] drain(int maxFrames) {
+                int frames = Math.min(availableFrames(), maxFrames);
+                int samples = frames * channels;
+                byte[] out = new byte[samples * 4];
+                int start = (head - count + ring.length) % ring.length;
+                for (int i = 0; i < samples; i++) {
+                    float v = ring[(start + i) % ring.length];
+                    int bits = Float.floatToIntBits(v);
+                    out[i * 4] = (byte) (bits & 0xff);
+                    out[i * 4 + 1] = (byte) ((bits >> 8) & 0xff);
+                    out[i * 4 + 2] = (byte) ((bits >> 16) & 0xff);
+                    out[i * 4 + 3] = (byte) ((bits >> 24) & 0xff);
+                }
+                count -= samples;
+                return out;
+            }
+
+            void close() {
+                capturing = false;
+                try { thread.join(500); } catch (InterruptedException e) { /* fine */ }
+                recorder.release();
+            }
+        }
+
+        /**
+         * Open the default capture device (RECORD_AUDIO must already
+         * be granted — the Crystal runner gates it through
+         * checkOsPermission/requestOsPermission). Returns the capture
+         * id (0 = refused, reason in micLastError).
+         */
+        public int micOpen(int sampleRate, int channels, int ringFrames) {
+            synchronized (micLock) {
+                try {
+                    MicRing ring = new MicRing(sampleRate,
+                            Math.max(1, Math.min(2, channels)), ringFrames);
+                    int id = nextMicId++;
+                    micRings.put(id, ring);
+                    sMicLastError = null;
+                    return id;
+                } catch (Exception e) {
+                    sMicLastError = String.valueOf(e.getMessage());
+                    return 0;
+                }
+            }
+        }
+
+        /** Frames of f32-interleaved PCM waiting in the ring. */
+        public int micAvailable(int id) {
+            synchronized (micLock) {
+                MicRing ring = micRings.get(id);
+                return ring == null ? 0 : ring.availableFrames();
+            }
+        }
+
+        /**
+         * Drain up to maxFrames frames as base64 little-endian f32
+         * interleaved PCM ("" when nothing was captured yet).
+         */
+        public String micRead(int id, int maxFrames) {
+            synchronized (micLock) {
+                MicRing ring = micRings.get(id);
+                if (ring == null) return "";
+                byte[] out = ring.drain(maxFrames);
+                return Base64.encodeToString(out, Base64.NO_WRAP);
+            }
+        }
+
+        /** Pause/resume capture (the thread keeps draining the device). */
+        public void micStop(int id) {
+            synchronized (micLock) {
+                MicRing ring = micRings.get(id);
+                if (ring == null) return;
+                try { ring.recorder.stop(); } catch (Exception e) { /* not recording */ }
+            }
+        }
+
+        public void micStart(int id) {
+            synchronized (micLock) {
+                MicRing ring = micRings.get(id);
+                if (ring == null) return;
+                try { ring.recorder.startRecording(); } catch (Exception e) { /* released */ }
+            }
+        }
+
+        public void micClose(int id) {
+            MicRing ring;
+            synchronized (micLock) {
+                ring = micRings.remove(id);
+            }
+            if (ring != null) ring.close();
+        }
+
+        /** The last capture refusal; null after a successful open. */
+        public String micLastError() {
+            return sMicLastError;
+        }
+
+        // ==== Plugin executors: the SAF tree surface (storage plugin /
+        // Sysports::Storage) — DocumentsContract over ContentResolver.
+        // Wire protocol (parsed in the shard): stat → "D|F\tsize\t
+        // mtime\tname", list → "name\tD|F\tsize\tmtime\turi" per line;
+        // reads/writes travel as base64 (the bridge takes no byte[]
+        // through the JNI seam). Most uri arguments are tree-scoped
+        // DOCUMENT uris (docUriOf converts); plain document uris (file
+        // picker results) query as-is. ====
+
+        private String docIdOf(Uri u) {
+            java.util.List<String> seg = u.getPathSegments();
+            return seg.isEmpty() ? null : seg.get(seg.size() - 1);
+        }
+
+        private Uri docUriOf(Uri u) {
+            String docId = docIdOf(u);
+            return docId == null ? null
+                    : DocumentsContract.buildDocumentUriUsingTree(u, docId);
+        }
+
+        /** The root DOCUMENT uri of a tree pick, or null. */
+        public String treeRoot(String treeUri) {
+            try {
+                Uri doc = docUriOf(Uri.parse(treeUri));
+                return doc == null ? null : doc.toString();
+            } catch (Exception e) {
+                return null;
+            }
+        }
+
+        /** "D|F\tsize\tmtime\tname" for a document uri, or null. */
+        public String treeStat(String uri) {
+            try {
+                Uri u = Uri.parse(uri);
+                // tree-scoped → document uri; plain document uri (file
+                // picker) queries as-is.
+                Uri doc = DocumentsContract.isTreeUri(u) ? docUriOf(u) : u;
+                if (doc == null) return null;
+                Cursor c = getContentResolver().query(doc, new String[]{
+                        DocumentsContract.Document.COLUMN_MIME_TYPE,
+                        DocumentsContract.Document.COLUMN_SIZE,
+                        DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME},
+                        null, null, null);
+                if (c == null) return null;
+                try {
+                    if (!c.moveToFirst()) return null;
+                    boolean dir = DocumentsContract.Document.MIME_TYPE_DIR
+                            .equals(c.getString(0));
+                    return (dir ? "D" : "F") + "\t" + c.getLong(1) + "\t"
+                            + (c.getLong(2) / 1000L)
+                            + "\t" + (c.isNull(3) ? "" : c.getString(3));
+                } finally {
+                    c.close();
+                }
+            } catch (Exception e) {
+                return null;
+            }
+        }
+
+        /** "name\tD|F\tsize\tmtime\turi" per line ("" = empty dir, null = failed). */
+        public String treeList(String dirUri) {
+            try {
+                Uri u = Uri.parse(dirUri);
+                String docId = docIdOf(u);
+                if (docId == null) return null;
+                Uri children = DocumentsContract
+                        .buildChildDocumentsUriUsingTree(u, docId);
+                Cursor c = getContentResolver().query(children, new String[]{
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE,
+                        DocumentsContract.Document.COLUMN_SIZE,
+                        DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID},
+                        null, null, null);
+                if (c == null) return null;
+                StringBuilder sb = new StringBuilder();
+                try {
+                    while (c.moveToNext()) {
+                        String name = c.getString(0);
+                        String childId = c.getString(4);
+                        if (name == null || childId == null) continue;
+                        boolean dir = DocumentsContract.Document.MIME_TYPE_DIR
+                                .equals(c.getString(1));
+                        Uri doc = DocumentsContract.buildDocumentUriUsingTree(u, childId);
+                        if (sb.length() > 0) sb.append('\n');
+                        sb.append(name.replace('\t', ' ').replace('\n', ' '))
+                          .append('\t').append(dir ? 'D' : 'F')
+                          .append('\t').append(c.getLong(2))
+                          .append('\t').append(c.getLong(3) / 1000L)
+                          .append('\t').append(doc.toString());
+                    }
+                } finally {
+                    c.close();
+                }
+                return sb.toString();
+            } catch (Exception e) {
+                return null;
+            }
+        }
+
+        /**
+         * Up to `len` bytes at `offset` as base64; "" = EOF before
+         * offset, null = error.
+         */
+        public String treeRead(String uri, long offset, int len) {
+            if (len <= 0) return null;
+            try {
+                InputStream in = getContentResolver().openInputStream(Uri.parse(uri));
+                if (in == null) return null;
+                try {
+                    long skipped = 0;
+                    while (skipped < offset) {
+                        long n = in.skip(offset - skipped);
+                        if (n <= 0) break;
+                        skipped += n;
+                    }
+                    if (skipped < offset) return ""; // EOF before offset
+                    java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream(
+                            Math.min(len, 64 * 1024));
+                    byte[] buf = new byte[Math.min(len, 64 * 1024)];
+                    int total = 0, n;
+                    while (total < len && (n = in.read(buf, 0,
+                            Math.min(buf.length, len - total))) > 0) {
+                        bo.write(buf, 0, n);
+                        total += n;
+                    }
+                    return Base64.encodeToString(bo.toByteArray(), Base64.NO_WRAP);
+                } finally {
+                    in.close();
+                }
+            } catch (Exception e) {
+                return null;
+            }
+        }
+
+        /** Write/append a base64 payload to a document uri. */
+        public boolean treeWrite(String uri, String base64, boolean append) {
+            try {
+                byte[] data = Base64.decode(base64, Base64.NO_WRAP);
+                OutputStream out = getContentResolver().openOutputStream(
+                        Uri.parse(uri), append ? "wa" : "w");
+                if (out == null) return false;
+                try {
+                    out.write(data);
+                    out.flush();
+                    return true;
+                } finally {
+                    out.close();
+                }
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        /** Create a document/folder in `parentUri`: the new uri, or null. */
+        public String treeCreate(String parentUri, String name, boolean dir) {
+            try {
+                Uri parent = docUriOf(Uri.parse(parentUri));
+                if (parent == null) return null;
+                String mime = dir
+                        ? DocumentsContract.Document.MIME_TYPE_DIR
+                        : "application/octet-stream";
+                Uri doc = DocumentsContract.createDocument(
+                        getContentResolver(), parent, mime, name);
+                return doc == null ? null : doc.toString();
+            } catch (Exception e) {
+                return null;
+            }
+        }
+
+        public boolean treeDelete(String uri) {
+            try {
+                return DocumentsContract.deleteDocument(
+                        getContentResolver(), docUriOf(Uri.parse(uri)));
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        /** New uri, or null (providers may refuse renameDocument). */
+        public String treeRename(String uri, String name) {
+            try {
+                Uri doc = DocumentsContract.renameDocument(
+                        getContentResolver(), docUriOf(Uri.parse(uri)), name);
+                return doc == null ? null : doc.toString();
+            } catch (Exception e) {
+                return null;
+            }
         }
     }
 }

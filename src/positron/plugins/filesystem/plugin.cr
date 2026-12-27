@@ -1,12 +1,16 @@
 require "json"
 require "file_utils"
 require "log"
+require "sysports"
 
 module Positron::Plugins
   # File system access plugin.
   #
   # Exposes to the frontend:
   #   - fs.home_dir() / fs.temp_dir() / fs.app_data_dir() / fs.app_cache_dir()
+  #   - fs.user_dir(name)         → DOCUMENTS|DOWNLOADS|PICTURES|MUSIC|VIDEOS
+  #                                 (the known/XDG user folders; null when
+  #                                 the platform has none)
   #   - fs.read(path)            → text content
   #   - fs.write(path, content)  → creates parent directories
   #   - fs.append(path, content)
@@ -46,7 +50,12 @@ module Positron::Plugins
         "fs.temp_dir"      => Positron::CommandManifest.new(name: "fs.temp_dir", returns: "String"),
         "fs.app_data_dir"  => Positron::CommandManifest.new(name: "fs.app_data_dir", returns: "String"),
         "fs.app_cache_dir" => Positron::CommandManifest.new(name: "fs.app_cache_dir", returns: "String"),
-        "fs.read"          => Positron::CommandManifest.new(
+        "fs.user_dir"      => Positron::CommandManifest.new(
+          name: "fs.user_dir",
+          args: [Positron::ArgumentManifest.new(name: "name", type: "String")],
+          returns: "String?",
+        ),
+        "fs.read" => Positron::CommandManifest.new(
           name: "fs.read", args: [path_arg], returns: "String"),
         "fs.write" => Positron::CommandManifest.new(
           name: "fs.write", args: [path_arg, content_arg], returns: "Bool"),
@@ -72,6 +81,13 @@ module Positron::Plugins
       register(registry, "fs.temp_dir") { JSON.parse(temp_dir.to_json) }
       register(registry, "fs.app_data_dir") { JSON.parse(app_data_dir.to_json) }
       register(registry, "fs.app_cache_dir") { JSON.parse(app_cache_dir.to_json) }
+      # The known/XDG user folders through the sysports shard (the
+      # platform mapping shared with egui.cr; Android installs a
+      # UserDirs override from the mobile host at boot).
+      register(registry, "fs.user_dir") do |args|
+        dir = Sysports::UserDirs.user_dir(str(args, "name").upcase)
+        dir.nil? ? JSON.parse("null") : JSON.parse(dir.to_json)
+      end
 
       register(registry, "fs.read") do |args|
         JSON.parse(File.read(safe_path(str(args, "path"))).to_json)

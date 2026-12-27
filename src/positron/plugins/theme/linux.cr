@@ -26,7 +26,8 @@ module Positron::Plugins
         mode: detect_mode,
         accent_color: detect_accent_color,
         material_you: false,
-        high_contrast: detect_high_contrast
+        high_contrast: detect_high_contrast,
+        reduced_motion: detect_reduced_motion
       )
     end
 
@@ -59,6 +60,13 @@ module Positron::Plugins
     private def detect_high_contrast : Bool
       value = gsettings_get("org.gnome.desktop.a11y.interface", "high-contrast")
       value.try(&.downcase) == "true"
+    end
+
+    # GNOME's motion lever: animations off = reduced motion (the
+    # Crystal-side prefers-reduced-motion).
+    private def detect_reduced_motion : Bool
+      value = gsettings_get("org.gnome.desktop.interface", "enable-animations")
+      value.try(&.downcase) == "false"
     end
 
     private def gsettings_get(schema : String, key : String) : String?

@@ -2,6 +2,7 @@ require "log"
 require "./async_bridge"
 require "./jni"
 require "./shim"
+require "./sysports"
 require "./tray"
 require "./webview"
 require "../../event_loop/android"
@@ -36,6 +37,11 @@ module Positron
           @asset_router = Mobile::AssetRouter.new
           @webview = WebView.new(self)
           @event_loop.on_tick { drain_shim_events }
+          # The sysports sandbox-dir mapping (fs.user_dir & friends)
+          # and the Storage SAF bridge (content:// trees) ride the
+          # bridge — install both before plugins hydrate state.
+          UserDirs.install!
+          StorageBridge.install!
           # JNI Java-method calls must run on the GUI fiber's stack
           # (see jni.cr's fiber note): route them through run_on_main
           # when a dispatch fiber calls in.
