@@ -89,8 +89,10 @@ describe Positron::Plugins::StoragePlugin do
     stat.success.should be_true # null is data, not an error
 
     pick = dispatch_command(plugin, "storage.resolve_pick", {"handle" => "/etc"})
-    # No allowed-roots restriction on desktops: /etc resolves as-is.
-    pick.data.as_s.should eq("/etc")
+    # No allowed-roots restriction on desktops: the handle resolves to
+    # its expanded absolute path (expand_path makes "/etc" drive-
+    # relative — e.g. "C:\etc" — on Windows).
+    pick.data.as_s.should eq(File.expand_path("/etc"))
 
     # delete is idempotent: an already-absent handle answers true
     # (the egui contract — "not there anymore" is success).
