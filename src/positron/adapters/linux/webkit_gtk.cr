@@ -180,7 +180,9 @@ module Positron
         # writer, which cancels the source.
         private def start_streaming_scheme_request(request : Void*, source : SchemeSource, mime_type : String) : Nil
           fds = StaticArray(Int32, 2).new(0)
-          if LibC.pipe(fds.to_unsafe) != 0
+          # LibC#pipe on Linux wants the StaticArray itself, not
+          # .to_unsafe (Pointer(Int32) does not match the signature).
+          if LibC.pipe(fds) != 0
             Log.warn { "pipe() failed — serving empty body for a streaming response" }
             stream = LibGIO.g_memory_input_stream_new_from_data(
               pointerof(@empty_byte), 0_i64, Pointer(Void).null)
@@ -221,7 +223,7 @@ module Positron
               case Errno.value
               when Errno::EAGAIN, Errno::EWOULDBLOCK
                 sleep 10.milliseconds # pipe full — park, the reader will drain
-              when .e_pipe?
+              when .epipe?
                 raise IO::Error.new("scheme stream reader closed")
               else
                 raise IO::Error.new("scheme stream write failed: #{Errno.value}")

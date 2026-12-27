@@ -156,28 +156,16 @@ module Sysports
 
       @@known_cache = {} of String => String?
 
-      @[Link("shell32")]
-      @[Link("ole32")]
-      lib LibKnownFolder
-        struct GUID
-          data1 : UInt32
-          data2 : UInt16
-          data3 : UInt16
-          data4 : UInt8[8]
-        end
-
-        fun SHGetKnownFolderPath(rfid : GUID*, flags : UInt32,
-                                 token : Void*, ppsz_path : UInt16**) : Int32
-        fun CoTaskMemFree(pv : Void*) : Nil
-      end
-
+      # SHGetKnownFolderPath / CoTaskMemFree come from Crystal's own
+      # Windows LibC bindings (c/shlobj_core, c/combaseapi) — one fun
+      # declaration per C symbol program-wide, so no local lib here
+      # (the same rule the macOS adapters follow for objc_msgSend).
       protected def self.known_folder(guid : String) : String?
         bytes = guid_bytes(guid)
         return nil unless bytes
-        guid_ptr = Pointer(LibKnownFolder::GUID).malloc
-        guid_ptr.to_unsafe.copy_from(bytes.to_unsafe, 16)
+        guid_ptr = bytes.to_unsafe.as(LibC::GUID*)
         out_path = Pointer(UInt16).null
-        hr = LibKnownFolder.SHGetKnownFolderPath(guid_ptr, 0_u32,
+        hr = LibC.SHGetKnownFolderPath(guid_ptr, 0_u32,
           Pointer(Void).null, pointerof(out_path))
         return nil unless hr.zero? && !out_path.null?
         len = 0
@@ -185,7 +173,7 @@ module Sysports
           len += 1
         end
         result = String.from_utf16(Slice.new(out_path, len))
-        LibKnownFolder.CoTaskMemFree(out_path.as(Void*))
+        LibC.CoTaskMemFree(out_path.as(Void*))
         result
       rescue
         nil

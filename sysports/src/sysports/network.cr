@@ -331,32 +331,27 @@ module Sysports
           buf = Pointer(LibIphl::AdapterAddresses).malloc(count)
           rc = LibIphl.GetAdaptersAddresses(0, GAA_SKIP, nil, buf, pointerof(size))
           if rc == ERROR_BUFFER_OVERFLOW
-            buf.free
-            next # retry with the reported size
+            next # retry with the reported size (the GC reclaims the old buffer)
           end
-          begin
-            return State::Unknown unless rc == 0
-            best = State::Offline
-            cur = buf
-            until cur.null?
-              a = cur.value
-              cur = a.next
-              next if a.if_type == IF_TYPE_LOOPBACK
-              next unless a.oper_status == IF_OPER_STATUS_UP
-              kind = case a.if_type
-                     when IF_TYPE_IEEE80211 then State::Wifi
-                     when IF_TYPE_ETHERNET  then State::Wired
-                     else                        State::Other
-                     end
-              best = kind if kind == State::Wifi ||
-                             (kind == State::Wired && best != State::Wifi) ||
-                             (kind == State::Other && best == State::Offline)
-              return State::Wifi if best == State::Wifi
-            end
-            return best
-          ensure
-            buf.free
+          return State::Unknown unless rc == 0
+          best = State::Offline
+          cur = buf
+          until cur.null?
+            a = cur.value
+            cur = a.next
+            next if a.if_type == IF_TYPE_LOOPBACK
+            next unless a.oper_status == IF_OPER_STATUS_UP
+            kind = case a.if_type
+                   when IF_TYPE_IEEE80211 then State::Wifi
+                   when IF_TYPE_ETHERNET  then State::Wired
+                   else                        State::Other
+                   end
+            best = kind if kind == State::Wifi ||
+                           (kind == State::Wired && best != State::Wifi) ||
+                           (kind == State::Other && best == State::Offline)
+            return State::Wifi if best == State::Wifi
           end
+          best
         end
         State::Unknown
       end

@@ -27,10 +27,15 @@ describe AsyncProgressDemo do
       end
     end
 
-    AsyncProgressDemo.run(2) { |_e, _s| nil }
+    AsyncProgressDemo.run(3) { |_e, _s| nil }
 
-    # ~2 s of sleeping work with 50 ms ticks nearby: the ticker must
-    # have interleaved freely.
-    ticks.should be >= 20
+    # ~3 s of sleeping work with 50 ms ticks nearby: the ticker must
+    # have interleaved freely (a blocked runtime would leave ticks
+    # near zero — all 20 land well within the 3 s window). Loaded CI
+    # runners delay every timer wakeup though, and the ticker pays
+    # that cost 20 times while the job sleeps only 3 times, so the
+    # ideal 20 is not guaranteed (observed 19 on a macos runner):
+    # one tick per 200 ms of job time still proves interleaving.
+    ticks.should be >= 15
   end
 end
